@@ -1,0 +1,33 @@
+# ACL logical -> NPU id: 0->1 1->3 2->5 3->7 4->8 5->9 6->10 7->11
+# size=256MB iters=5 mode=1
+BIDIR 0<->1 (NPU 1<->3) INTRA 79.330 GB/s aggregate
+BIDIR 0<->2 (NPU 1<->5) INTRA 79.518 GB/s aggregate
+BIDIR 0<->3 (NPU 1<->7) INTRA 79.507 GB/s aggregate
+BIDIR 0<->4 (NPU 1<->8) INTER 30.041 GB/s aggregate
+BIDIR 0<->5 (NPU 1<->9) INTER 30.276 GB/s aggregate
+BIDIR 0<->6 (NPU 1<->10) INTER 29.689 GB/s aggregate
+BIDIR 0<->7 (NPU 1<->11) INTER 29.017 GB/s aggregate
+BIDIR 1<->2 (NPU 3<->5) INTRA 79.514 GB/s aggregate
+BIDIR 1<->3 (NPU 3<->7) INTRA 80.455 GB/s aggregate
+BIDIR 1<->4 (NPU 3<->8) INTER 29.740 GB/s aggregate
+BIDIR 1<->5 (NPU 3<->9) INTER 27.750 GB/s aggregate
+BIDIR 1<->6 (NPU 3<->10) INTER 27.811 GB/s aggregate
+BIDIR 1<->7 (NPU 3<->11) INTER 29.061 GB/s aggregate
+BIDIR 2<->3 (NPU 5<->7) INTRA 79.511 GB/s aggregate
+BIDIR 2<->4 (NPU 5<->8) INTER 30.440 GB/s aggregate
+BIDIR 2<->5 (NPU 5<->9) INTER 29.530 GB/s aggregate
+BIDIR 2<->6 (NPU 5<->10) INTER 27.732 GB/s aggregate
+BIDIR 2<->7 (NPU 5<->11) INTER 29.574 GB/s aggregate
+BIDIR 3<->4 (NPU 7<->8) INTER 28.648 GB/s aggregate
+BIDIR 3<->5 (NPU 7<->9) INTER 27.868 GB/s aggregate
+BIDIR 3<->6 (NPU 7<->10) INTER 28.883 GB/s aggregate
+BIDIR 3<->7 (NPU 7<->11) INTER 29.188 GB/s aggregate
+BIDIR 4<->5 (NPU 8<->9) INTRA 79.823 GB/s aggregate
+BIDIR 4<->6 (NPU 8<->10) INTRA 80.463 GB/s aggregate
+BIDIR 4<->7 (NPU 8<->11) INTRA 80.704 GB/s aggregate
+BIDIR 5<->6 (NPU 9<->10) INTRA 79.971 GB/s aggregate
+BIDIR 5<->7 (NPU 9<->11) INTRA 80.085 GB/s aggregate
+BIDIR 6<->7 (NPU 10<->11) INTRA 80.754 GB/s aggregate
+# SUMMARY INTRA-bidir n=12 avg=79.97 min=79.33 max=80.75 GB/s
+# SUMMARY INTER-bidir n=16 avg=29.08 min=27.73 max=30.44 GB/s
+# failures=0

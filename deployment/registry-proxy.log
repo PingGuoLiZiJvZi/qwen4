@@ -1,0 +1,9 @@
+127.0.0.1 - - [09/Dec/2026 09:50:40] "HEAD /v2/ascend/vllm-ascend/manifests/sha256:79911ba10303695677c1996ba67faddfb40383457fd47ac81fad61ae45c5e22e HTTP/1.1" 200 -
+127.0.0.1 - - [09/Dec/2026 09:50:40] "GET /v2/ascend/vllm-ascend/blobs/sha256:0764ce352d378bbcbeae098bf2c72f93af8ed0da6e9a4145fd65fe58b430ff13 HTTP/1.1" 206 -
+127.0.0.1 - - [09/Dec/2026 09:50:40] "GET /v2/ascend/vllm-ascend/blobs/sha256:b0fb20f5df3df76b59625981a4ef57b5885fc242ce1e7f93c1359adc9f22c606 HTTP/1.1" 206 -
+127.0.0.1 - - [09/Dec/2026 09:50:40] "GET /v2/ascend/vllm-ascend/blobs/sha256:f05bb208137f8d9aec21f37135ad90f2cd225cbbc6510b7fc60ca5f7a258fda5 HTTP/1.1" 206 -
+127.0.0.1 - - [09/Dec/2026 09:50:40] "GET /v2/ascend/vllm-ascend/blobs/sha256:e033235a66e9401291b09ce9bb352f919d33c5e2efb9a5ec310a468029711fc8 HTTP/1.1" 206 -
+127.0.0.1 - - [09/Dec/2026 09:50:41] "GET /v2/ascend/vllm-ascend/blobs/sha256:ea46c5e2f45d904c54c788038197b457c1e537c32b40529110de35b707283452 HTTP/1.1" 206 -
+127.0.0.1 - - [09/Dec/2026 09:50:41] "GET /v2/ascend/vllm-ascend/blobs/sha256:4467e83f6ca2751433e2d33c1e11c927fee276a2a03dd1fe20fceac5f05e66dd HTTP/1.1" 206 -
+127.0.0.1 - - [09/Dec/2026 09:50:41] "GET /v2/ascend/vllm-ascend/blobs/sha256:0cf4d82f5da0dc59835d9fff5daab599cf9fd420f27503cf8bac5449840e29d3 HTTP/1.1" 206 -
+127.0.0.1 - - [09/Dec/2026 09:50:41] "GET /v2/ascend/vllm-ascend/blobs/sha256:cdf2db252df116e98cf3a9d64c756cf033d5a06a6a5d843ca694745c6f53ef86 HTTP/1.1" 206 -

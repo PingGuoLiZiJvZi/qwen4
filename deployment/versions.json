@@ -1,0 +1,15 @@
+{
+  "image_tag": "qwen4-ascend:baseline",
+  "arm64_manifest_digest": "sha256:79911ba10303695677c1996ba67faddfb40383457fd47ac81fad61ae45c5e22e",
+  "vllm_commit": "65ada0c40e18d1100deee9c3deb351326a309e82",
+  "vllm_ascend_commit": "1557e5b953862b938509cefaa8bfd7b03fa17524",
+  "torch": "2.10.0+cpu",
+  "torch_npu": "2.10.0.post7",
+  "transformers": "5.19.0",
+  "host_driver": "25.5.6",
+  "npu_devices": [10, 11],
+  "tensor_parallel_size": 2,
+  "model_dtype": "bfloat16",
+  "engram_cpu_offload": true,
+  "kv_cache_dtype": "auto (model bfloat16)"
+}

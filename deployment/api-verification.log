@@ -1,0 +1,88 @@
+{
+  "models": {
+    "object": "list",
+    "data": [
+      {
+        "id": "Qwen4-35B-A3B-Uncensored",
+        "object": "model",
+        "created": 1796810996,
+        "owned_by": "vllm",
+        "root": "/model",
+        "parent": null,
+        "max_model_len": 32768,
+        "permission": [
+          {
+            "id": "modelperm-9a7cd3365e822a2b",
+            "object": "model_permission",
+            "created": 1796810996,
+            "allow_create_engine": false,
+            "allow_sampling": true,
+            "allow_logprobs": true,
+            "allow_search_indices": false,
+            "allow_view": true,
+            "allow_fine_tuning": false,
+            "organization": "*",
+            "group": null,
+            "is_blocking": false
+          }
+        ]
+      }
+    ]
+  },
+  "request": {
+    "model": "Qwen4-35B-A3B-Uncensored",
+    "messages": [
+      {
+        "role": "user",
+        "content": "请用中文一句话说明什么是张量并行。"
+      }
+    ],
+    "max_tokens": 128,
+    "temperature": 0,
+    "chat_template_kwargs": {
+      "reasoning_effort": "off"
+    }
+  },
+  "response": {
+    "id": "chatcmpl-8fa7a9684b735d11",
+    "object": "chat.completion",
+    "created": 1796810996,
+    "model": "Qwen4-35B-A3B-Uncensored",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "**张量并行（Tensor Parallelism）**是将模型中单个层（如矩阵乘法）的权重张量切分到多个GPU上并行计算，再将各GPU的部分结果聚合，从而突破单卡显存限制并加速单层计算的一种模型并行策略。",
+          "refusal": null,
+          "audio": null,
+          "function_call": null,
+          "reasoning": null
+        },
+        "logprobs": null,
+        "finish_reason": "stop",
+        "stop_reason": null,
+        "token_ids": null,
+        "routed_experts": null,
+        "weight_versions": null
+      }
+    ],
+    "service_tier": null,
+    "system_fingerprint": "vllm-0.1.dev1+g65ada0c40-tp2-c278e45d",
+    "usage": {
+      "prompt_tokens": 32,
+      "total_tokens": 87,
+      "completion_tokens": 55,
+      "completion_tokens_details": {
+        "reasoning_tokens": 0
+      }
+    },
+    "prompt_logprobs": null,
+    "prompt_token_ids": null,
+    "prompt_text": null,
+    "kv_transfer_params": null,
+    "ec_transfer_params": null,
+    "metrics": null
+  },
+  "request_seconds": 206.874
+}

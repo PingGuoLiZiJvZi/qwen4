@@ -1,0 +1,52 @@
+127.0.0.1:18555/ascend/vllm-ascend@sha256:79911ba10303695677c1996ba67faddfb40383457fd47ac81fad61ae45c5e22e: Pulling from ascend/vllm-ascend
+5d9eb55c0f41: Pulling fs layer
+8540b7a1ecdf: Pulling fs layer
+d0f2f2f7db38: Pulling fs layer
+b0fb20f5df3d: Pulling fs layer
+0764ce352d37: Pulling fs layer
+f05bb208137f: Pulling fs layer
+2649a57b1a91: Pulling fs layer
+4370eae4830c: Pulling fs layer
+ed389dd3eaf3: Pulling fs layer
+726221919d6e: Pulling fs layer
+e033235a66e9: Pulling fs layer
+4467e83f6ca2: Pulling fs layer
+0cf4d82f5da0: Pulling fs layer
+ea46c5e2f45d: Pulling fs layer
+cdf2db252df1: Pulling fs layer
+859fc1c63eaa: Pulling fs layer
+5d9eb55c0f41: Already exists
+8540b7a1ecdf: Already exists
+4370eae4830c: Already exists
+859fc1c63eaa: Already exists
+ed389dd3eaf3: Already exists
+2649a57b1a91: Already exists
+d0f2f2f7db38: Already exists
+726221919d6e: Already exists
+b0fb20f5df3d: Download complete
+ea46c5e2f45d: Download complete
+f05bb208137f: Download complete
+ea46c5e2f45d: Pull complete
+4370eae4830c: Pull complete
+f05bb208137f: Pull complete
+cdf2db252df1: Download complete
+4467e83f6ca2: Download complete
+0cf4d82f5da0: Download complete
+e033235a66e9: Download complete
+0764ce352d37: Download complete
+d0f2f2f7db38: Pull complete
+0764ce352d37: Pull complete
+5d9eb55c0f41: Pull complete
+8540b7a1ecdf: Pull complete
+ed389dd3eaf3: Pull complete
+b0fb20f5df3d: Pull complete
+2649a57b1a91: Pull complete
+e033235a66e9: Pull complete
+4467e83f6ca2: Pull complete
+0cf4d82f5da0: Pull complete
+cdf2db252df1: Pull complete
+859fc1c63eaa: Pull complete
+726221919d6e: Pull complete
+Digest: sha256:79911ba10303695677c1996ba67faddfb40383457fd47ac81fad61ae45c5e22e
+Status: Downloaded newer image for 127.0.0.1:18555/ascend/vllm-ascend@sha256:79911ba10303695677c1996ba67faddfb40383457fd47ac81fad61ae45c5e22e
+127.0.0.1:18555/ascend/vllm-ascend@sha256:79911ba10303695677c1996ba67faddfb40383457fd47ac81fad61ae45c5e22e

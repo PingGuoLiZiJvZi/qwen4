@@ -1,0 +1,4 @@
+权重，engram 表，KV 均采用 BF16 全精度
+TP = 2(NPU 10,11)
+vllm-ascend
+ngram offload 到内存

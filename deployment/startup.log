@@ -1,0 +1,289 @@
+/usr/local/python3.12.13/lib/python3.12/site-packages/triton/language/extra/cann/extension/math_ops.py:13: FutureWarning: triton.language.extra.cann.extension.atan2 is deprecated and will be removed in the next release; use triton.language.extra.cann.libdevice.atan2 instead.
+  @_deprecated(replacement="triton.language.extra.cann.libdevice.atan2")
+/usr/local/python3.12.13/lib/python3.12/site-packages/triton/language/extra/cann/extension/math_ops.py:35: FutureWarning: triton.language.extra.cann.extension.isfinited is deprecated and will be removed in the next release; use triton.language.extra.cann.libdevice.isfinited instead.
+  @_deprecated(replacement="triton.language.extra.cann.libdevice.isfinited")
+/usr/local/python3.12.13/lib/python3.12/site-packages/triton/language/extra/cann/extension/math_ops.py:49: FutureWarning: triton.language.extra.cann.extension.finitef is deprecated and will be removed in the next release; use triton.language.extra.cann.libdevice.finitef instead.
+  @_deprecated(replacement="triton.language.extra.cann.libdevice.finitef")
+Development source: /workspace/src/vllm/vllm/__init__.py /workspace/src/vllm-ascend/vllm_ascend/__init__.py
+/usr/local/python3.12.13/lib/python3.12/site-packages/triton/language/extra/cann/extension/math_ops.py:13: FutureWarning: triton.language.extra.cann.extension.atan2 is deprecated and will be removed in the next release; use triton.language.extra.cann.libdevice.atan2 instead.
+  @_deprecated(replacement="triton.language.extra.cann.libdevice.atan2")
+/usr/local/python3.12.13/lib/python3.12/site-packages/triton/language/extra/cann/extension/math_ops.py:35: FutureWarning: triton.language.extra.cann.extension.isfinited is deprecated and will be removed in the next release; use triton.language.extra.cann.libdevice.isfinited instead.
+  @_deprecated(replacement="triton.language.extra.cann.libdevice.isfinited")
+/usr/local/python3.12.13/lib/python3.12/site-packages/triton/language/extra/cann/extension/math_ops.py:49: FutureWarning: triton.language.extra.cann.extension.finitef is deprecated and will be removed in the next release; use triton.language.extra.cann.libdevice.finitef instead.
+  @_deprecated(replacement="triton.language.extra.cann.libdevice.finitef")
+Module torchcodec.decoders was found but failed to import
+Traceback (most recent call last):
+  File "/workspace/src/vllm/vllm/utils/import_utils.py", line 413, in _has_module
+    if importlib.util.find_spec(module_name) is None:
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<frozen importlib.util>", line 91, in find_spec
+ModuleNotFoundError: No module named 'torchcodec'
+The kv-cache-dtype 'fp8' already exists and will be overwritten by handler <class 'vllm_ascend.core.kv_cache_dtype_handlers.Fp8AscendHandler'>.
+(APIServer pid=1) INFO 12-09 10:01:30 [startup.py:38] 
+(APIServer pid=1) INFO 12-09 10:01:30 [startup.py:38]        █     █     █▄   ▄█
+(APIServer pid=1) INFO 12-09 10:01:30 [startup.py:38]  ▄▄ ▄█ █     █     █ ▀▄▀ █  version 0.1.dev1+g65ada0c40
+(APIServer pid=1) INFO 12-09 10:01:30 [startup.py:38]   █▄█▀ █     █     █     █  model   /model
+(APIServer pid=1) INFO 12-09 10:01:30 [startup.py:38]    ▀▀  ▀▀▀▀▀ ▀▀▀▀▀ ▀     ▀
+(APIServer pid=1) INFO 12-09 10:01:30 [startup.py:38] 
+(APIServer pid=1) INFO 12-09 10:01:30 [startup.py:96] non-default args: {'model_tag': '/model', 'enable_auto_tool_choice': True, 'tool_call_parser': 'qwen4', 'host': '0.0.0.0', 'model': '/model', 'tokenizer_mode': 'qwen4', 'trust_remote_code': True, 'dtype': 'bfloat16', 'max_model_len': 32768, 'enforce_eager': True, 'served_model_name': ['Qwen4-35B-A3B-Uncensored'], 'reasoning_parser': 'qwen4', 'tensor_parallel_size': 2, 'gpu_memory_utilization': 0.9, 'mamba_ssm_cache_dtype': 'bfloat16', 'max_num_batched_tokens': 2048, 'max_num_seqs': 4, 'engram_config': EngramConfig(cpu_offload=True, disk_offload=False, embedding_across_dp=False, dp_shared_memory=False, use_thp=False, peer_group_size=0, peer_group_transport='nvlink', peer_group_fetch='sync', peer_group_rdma_inflight=8, peer_group_thp_dir=None, peer_group_store=None)}
+(APIServer pid=1) INFO 12-09 10:02:10 [model.py:788] Resolved architecture: Qwen4MoeForConditionalGeneration
+(APIServer pid=1) INFO 12-09 10:02:10 [model.py:2405] Using max model len 32768
+(APIServer pid=1) WARNING 12-09 10:02:13 [registry.py:294] Using a slow tokenizer. This might cause a significant slowdown. Consider using a fast tokenizer instead.
+(APIServer pid=1) WARNING 12-09 10:02:14 [config.py:1573] Qwen3.5 model specifies mamba_ssm_dtype='float32' in its config, but --mamba-ssm-cache-dtype='bfloat16' was passed. Using the user-specified value.
+(APIServer pid=1) INFO 12-09 10:02:14 [vllm.py:1582] Resolved Engram configuration: EngramConfig(cpu_offload=True, disk_offload=False, embedding_across_dp=False, dp_shared_memory=False, use_thp=False, peer_group_size=0, peer_group_transport='nvlink', peer_group_fetch='sync', peer_group_rdma_inflight=8, peer_group_thp_dir=None, peer_group_store=None)
+(APIServer pid=1) WARNING 12-09 10:02:14 [vllm.py:1890] Enforce eager set, disabling torch.compile, CUDAGraphs, and JIT kernel warmup. This is equivalent to setting -cc.mode=none -cc.cudagraph_mode=none and --kernel_config.enable_jit_warmup=False
+(APIServer pid=1) WARNING 12-09 10:02:14 [vllm.py:1914] Inductor compilation was disabled by user settings, optimizations settings that are only active during inductor compilation will be ignored.
+(APIServer pid=1) INFO 12-09 10:02:14 [kernel.py:580] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['native'], fused_add_rms_norm=['native'], gelu_and_mul_sparse=['native'], rotary_embedding=['native'], rotary_embedding_query_only=['native'])
+(APIServer pid=1) INFO 12-09 10:02:14 [vllm.py:2114] Cudagraph is disabled under eager mode
+(APIServer pid=1) INFO 12-09 10:02:14 [utils.py:219] No ModelSlim quantization signature detected from model files for "/model". To force a quantization method, pass "--quantization <method>" explicitly.
+(APIServer pid=1) INFO 12-09 10:02:14 [ascend_config.py:864] FlashComm1 is disabled. Using flashinfer_all2allv as the all2all backend.
+(APIServer pid=1) INFO 12-09 10:02:14 [platform.py:1660] Compilation disabled, using eager mode by default
+(APIServer pid=1) WARNING 12-09 10:02:17 [warnings.py:112] /usr/local/python3.12.13/lib/python3.12/site-packages/fla_npu/__init__.py:296: RuntimeWarning: fla_npu: normalized package-local ASCEND_CUSTOM_OPP_PATH entries to overlay-first vendor order and removed legacy OPP-root/op_api-lib entries.
+(APIServer pid=1) WARNING 12-09 10:02:19 [warnings.py:112] /usr/local/python3.12.13/lib/python3.12/site-packages/torch/jit/_script.py:362: DeprecationWarning: `torch.jit.script_method` is deprecated. Please switch to `torch.compile` or `torch.export`.
+(APIServer pid=1) INFO 12-09 10:02:20 [platform.py:2110] Set PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
+(APIServer pid=1) INFO 12-09 10:02:20 [compilation.py:428] Enabled custom fusions: norm_quant, act_quant
+(APIServer pid=1) WARNING 12-09 10:02:31 [encoder_cache_manager.py:378] Raising encoder_cache_size from 2048 to 16384 tokens so one image item fits.
+(APIServer pid=1) INFO 12-09 10:02:31 [numa_utils.py:575] Automatic NUMA binding unavailable on this host; starting unbound. Enable debug logging for the skip reason.
+/usr/local/python3.12.13/lib/python3.12/site-packages/triton/language/extra/cann/extension/math_ops.py:13: FutureWarning: triton.language.extra.cann.extension.atan2 is deprecated and will be removed in the next release; use triton.language.extra.cann.libdevice.atan2 instead.
+  @_deprecated(replacement="triton.language.extra.cann.libdevice.atan2")
+/usr/local/python3.12.13/lib/python3.12/site-packages/triton/language/extra/cann/extension/math_ops.py:35: FutureWarning: triton.language.extra.cann.extension.isfinited is deprecated and will be removed in the next release; use triton.language.extra.cann.libdevice.isfinited instead.
+  @_deprecated(replacement="triton.language.extra.cann.libdevice.isfinited")
+/usr/local/python3.12.13/lib/python3.12/site-packages/triton/language/extra/cann/extension/math_ops.py:49: FutureWarning: triton.language.extra.cann.extension.finitef is deprecated and will be removed in the next release; use triton.language.extra.cann.libdevice.finitef instead.
+  @_deprecated(replacement="triton.language.extra.cann.libdevice.finitef")
+[transformers] Qwen3VL video processing does not apply the per-frame pixel cap the reference implementation (qwen-vl-utils) applies, so some videos cost far more tokens than they would there. In v5.22 the capped behavior will become the default and `cap_pixels_per_frame` will be removed. Pass `cap_pixels_per_frame=True` to adopt the reference behavior now, or `False` to keep the current behavior and silence this warning.
+(APIServer pid=1) INFO 12-09 10:02:42 [base.py:307] Multi-modal warmup completed in 11.159s
+Module torchcodec.decoders was found but failed to import
+Traceback (most recent call last):
+  File "/workspace/src/vllm/vllm/utils/import_utils.py", line 413, in _has_module
+    if importlib.util.find_spec(module_name) is None:
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<frozen importlib.util>", line 91, in find_spec
+ModuleNotFoundError: No module named 'torchcodec'
+INFO 12-09 10:02:49 [logger.py:158] [vllm-ascend] - [ascend_log] applied level=INFO debug=[] modules={}
+(EngineCore pid=130) INFO 12-09 10:02:49 [__init__.py:121] Registered model loader `<class 'vllm_ascend.model_loader.bigtensorloader.bigtensorloader.BigTensorLoader'>` with load format `bigtensorloader`
+(EngineCore pid=130) INFO 12-09 10:02:49 [__init__.py:121] Registered model loader `<class 'vllm_ascend.model_loader.netloader.netloader.ModelNetLoaderElastic'>` with load format `netloader`
+(EngineCore pid=130) INFO 12-09 10:02:49 [__init__.py:121] Registered model loader `<class 'vllm_ascend.model_loader.rfork.rfork_loader.RForkModelLoader'>` with load format `rfork`
+(EngineCore pid=130) INFO 12-09 10:02:49 [core.py:155] Initializing a V1 LLM engine (v0.1.dev1+g65ada0c40) with config: model='/model', speculative_config=None, tokenizer='/model', skip_tokenizer_init=False, tokenizer_mode=qwen4, revision=None, tokenizer_revision=None, trust_remote_code=True, dtype=torch.bfloat16, max_seq_len=32768, download_dir=None, load_format=auto, tensor_parallel_size=2, pipeline_parallel_size=1, data_parallel_size=1, decode_context_parallel_size=1, dcp_comm_backend=ag_rs, disable_custom_all_reduce=True, quantization=None, quantization_config=None, enforce_eager=True, aux_output_config=AuxOutputConfig(enable_return_routed_experts=False, max_bytes=None), kv_cache_dtype=auto, device_config=npu, structured_outputs_config=StructuredOutputsConfig(backend='auto', disable_any_whitespace=False, disable_additional_properties=False, reasoning_parser='qwen4', reasoning_parser_plugin='', enable_in_reasoning=False), observability_config=ObservabilityConfig(show_hidden_metrics_for_version=None, otlp_traces_endpoint=None, collect_detailed_traces=None, per_request_spec_decode_metrics='none', kv_cache_metrics=False, kv_cache_metrics_sample=0.01, custom_histogram_buckets=None, cudagraph_metrics=False, enable_layerwise_nvtx_tracing=False, enable_mfu_metrics=False, enable_mm_processor_stats=False, enable_logging_iteration_details=False, jit_monitor_mode='warn', jit_monitor_verbose=False), seed=0, served_model_name=Qwen4-35B-A3B-Uncensored, enable_prefix_caching=True, enable_chunked_prefill=True, pooler_config=None, compilation_config={'mode': <CompilationMode.NONE: 0>, 'debug_dump_path': None, 'cache_dir': '', 'compile_cache_save_format': 'binary', 'backend': 'vllm_ascend.compilation.compiler_interface.AscendCompiler', 'custom_ops': ['all'], 'ir_enable_torch_wrap': False, 'splitting_ops': [], 'compile_mm_encoder': False, 'cudagraph_mm_encoder': False, 'encoder_cudagraph_token_budgets': [], 'encoder_cudagraph_max_token_budget': 5120, 'encoder_cudagraph_max_vision_items_per_batch': 0, 'encoder_cudagraph_max_frames_per_batch': None, 'cudagraph_decoder_replay': True, 'decoder_replay_cudagraph_capture_sizes': [], 'decoder_replay_trim_threshold': 768, 'compile_sizes': [], 'compile_ranges_endpoints': [2048], 'inductor_compile_config': {'enable_auto_functionalized_v2': False, 'size_asserts': False, 'alignment_asserts': False, 'scalar_asserts': False, 'combo_kernels': True, 'benchmark_combo_kernel': True}, 'inductor_passes': {}, 'cudagraph_mode': <CUDAGraphMode.NONE: 0>, 'use_breakable_cudagraph': False, 'cudagraph_num_of_warmups': 1, 'cudagraph_capture_sizes': [], 'prefill_cudagraph_capture_token_sizes': None, 'max_prefill_cudagraph_capture_tokens': None, 'decode_cudagraph_capture_request_sizes': None, 'max_decode_cudagraph_capture_requests': None, 'max_decode_cudagraph_capture_tokens': None, 'cudagraph_copy_inputs': False, 'cudagraph_specialize_lora': True, 'use_inductor_graph_partition': False, 'pass_config': {'fuse_norm_quant': True, 'fuse_act_quant': True, 'fuse_attn_quant': False, 'fuse_allreduce_rms': False, 'enable_qk_norm_rope_fusion': False, 'fuse_rope_kvcache_cat_mla': False, 'fuse_act_padding': False, 'fuse_qk_norm_rope_kvcache': False}, 'max_cudagraph_capture_size': 0, 'dynamic_shapes_config': {'type': <DynamicShapesType.BACKED: 'backed'>, 'evaluate_guards': False, 'assume_32_bit_indexing': False}, 'local_cache_dir': None, 'fast_moe_cold_start': True, 'static_all_moe_layers': []}, kernel_config=KernelConfig(ir_op_priority=IrOpPriorityConfig(rms_norm=['native'], fused_add_rms_norm=['native'], gelu_and_mul_sparse=['native'], rotary_embedding=['native'], rotary_embedding_query_only=['native']), enable_flashinfer_autotune=True, enable_flashinfer_mm_encoder_autotune=False, enable_rocm_segmented_attn_autotune=False, enable_rocm_aiter_gemm_warmup=False, enable_cutedsl_warmup=True, enable_jit_warmup=False, monokernel=False, moe_backend='auto', step5_attention_backend='native', sparse_indexer_topk_backend='auto', flashinfer_sparse_mla_kernel='auto', linear_backend='auto', linear_backend_per_quant=None, rdna_hybrid_w4a16_prefill_dequant='disable', b12x_moe_uncompressed_scales=False)
+(EngineCore pid=130) INFO 12-09 10:02:49 [multiproc_executor.py:192] DP group leader: node_rank=0, node_rank_within_dp=0, master_addr=127.0.0.1, mq_connect_ip=172.17.0.2 (local), world_size=2, local_world_size=2
+/usr/local/python3.12.13/lib/python3.12/site-packages/triton/language/extra/cann/extension/math_ops.py:13: FutureWarning: triton.language.extra.cann.extension.atan2 is deprecated and will be removed in the next release; use triton.language.extra.cann.libdevice.atan2 instead.
+  @_deprecated(replacement="triton.language.extra.cann.libdevice.atan2")
+/usr/local/python3.12.13/lib/python3.12/site-packages/triton/language/extra/cann/extension/math_ops.py:35: FutureWarning: triton.language.extra.cann.extension.isfinited is deprecated and will be removed in the next release; use triton.language.extra.cann.libdevice.isfinited instead.
+  @_deprecated(replacement="triton.language.extra.cann.libdevice.isfinited")
+/usr/local/python3.12.13/lib/python3.12/site-packages/triton/language/extra/cann/extension/math_ops.py:49: FutureWarning: triton.language.extra.cann.extension.finitef is deprecated and will be removed in the next release; use triton.language.extra.cann.libdevice.finitef instead.
+  @_deprecated(replacement="triton.language.extra.cann.libdevice.finitef")
+/usr/local/python3.12.13/lib/python3.12/site-packages/triton/language/extra/cann/extension/math_ops.py:13: FutureWarning: triton.language.extra.cann.extension.atan2 is deprecated and will be removed in the next release; use triton.language.extra.cann.libdevice.atan2 instead.
+  @_deprecated(replacement="triton.language.extra.cann.libdevice.atan2")
+/usr/local/python3.12.13/lib/python3.12/site-packages/triton/language/extra/cann/extension/math_ops.py:35: FutureWarning: triton.language.extra.cann.extension.isfinited is deprecated and will be removed in the next release; use triton.language.extra.cann.libdevice.isfinited instead.
+  @_deprecated(replacement="triton.language.extra.cann.libdevice.isfinited")
+/usr/local/python3.12.13/lib/python3.12/site-packages/triton/language/extra/cann/extension/math_ops.py:49: FutureWarning: triton.language.extra.cann.extension.finitef is deprecated and will be removed in the next release; use triton.language.extra.cann.libdevice.finitef instead.
+  @_deprecated(replacement="triton.language.extra.cann.libdevice.finitef")
+Module torchcodec.decoders was found but failed to import
+Traceback (most recent call last):
+  File "/workspace/src/vllm/vllm/utils/import_utils.py", line 413, in _has_module
+    if importlib.util.find_spec(module_name) is None:
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<frozen importlib.util>", line 91, in find_spec
+ModuleNotFoundError: No module named 'torchcodec'
+Module torchcodec.decoders was found but failed to import
+Traceback (most recent call last):
+  File "/workspace/src/vllm/vllm/utils/import_utils.py", line 413, in _has_module
+    if importlib.util.find_spec(module_name) is None:
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<frozen importlib.util>", line 91, in find_spec
+ModuleNotFoundError: No module named 'torchcodec'
+(VllmWorker-0 pid=149) INFO 12-09 10:03:10 [__init__.py:121] Registered model loader `<class 'vllm_ascend.model_loader.bigtensorloader.bigtensorloader.BigTensorLoader'>` with load format `bigtensorloader`
+(VllmWorker-0 pid=149) INFO 12-09 10:03:10 [__init__.py:121] Registered model loader `<class 'vllm_ascend.model_loader.netloader.netloader.ModelNetLoaderElastic'>` with load format `netloader`
+(VllmWorker-0 pid=149) INFO 12-09 10:03:10 [__init__.py:121] Registered model loader `<class 'vllm_ascend.model_loader.rfork.rfork_loader.RForkModelLoader'>` with load format `rfork`
+(VllmWorker-1 pid=150) INFO 12-09 10:03:10 [__init__.py:121] Registered model loader `<class 'vllm_ascend.model_loader.bigtensorloader.bigtensorloader.BigTensorLoader'>` with load format `bigtensorloader`
+(VllmWorker-1 pid=150) INFO 12-09 10:03:10 [__init__.py:121] Registered model loader `<class 'vllm_ascend.model_loader.netloader.netloader.ModelNetLoaderElastic'>` with load format `netloader`
+(VllmWorker-1 pid=150) INFO 12-09 10:03:10 [__init__.py:121] Registered model loader `<class 'vllm_ascend.model_loader.rfork.rfork_loader.RForkModelLoader'>` with load format `rfork`
+/workspace/src/vllm/vllm/triton_utils/dispatcher.py:207: FutureWarning: `torch.distributed.reduce_op` is deprecated, please use `torch.distributed.ReduceOp` instead
+  instance_dict = vars(value)
+/workspace/src/vllm/vllm/triton_utils/dispatcher.py:207: FutureWarning: `torch.distributed.reduce_op` is deprecated, please use `torch.distributed.ReduceOp` instead
+  instance_dict = vars(value)
+(VllmWorker-0 pid=149) WARNING 12-09 10:03:12 [cache.py:144] The kv-cache-dtype 'fp8' already exists and will be overwritten by handler <class 'vllm_ascend.core.kv_cache_dtype_handlers.Fp8AscendHandler'>.
+(VllmWorker-1 pid=150) WARNING 12-09 10:03:12 [cache.py:144] The kv-cache-dtype 'fp8' already exists and will be overwritten by handler <class 'vllm_ascend.core.kv_cache_dtype_handlers.Fp8AscendHandler'>.
+INFO 12-09 10:03:18 [logger.py:158] [vllm-ascend] - [ascend_log] applied level=INFO debug=[] modules={}
+(VllmWorker-1 pid=150) INFO 12-09 10:03:18 [ascend_config.py:864] FlashComm1 is disabled. Using flashinfer_all2allv as the all2all backend.
+INFO 12-09 10:03:18 [logger.py:158] [vllm-ascend] - [ascend_log] applied level=INFO debug=[] modules={}
+(VllmWorker-0 pid=149) INFO 12-09 10:03:18 [ascend_config.py:864] FlashComm1 is disabled. Using flashinfer_all2allv as the all2all backend.
+(Worker pid=149) INFO 12-09 10:03:20 [parallel_state.py:1981] world_size=2 rank=0 local_rank=0 distributed_init_method=file:///tmp/vllm_dist_6bfa50e7450a4cf2b4f5c9dffd0035a1 backend=hccl
+(Worker pid=150) INFO 12-09 10:03:20 [parallel_state.py:1981] world_size=2 rank=1 local_rank=1 distributed_init_method=file:///tmp/vllm_dist_6bfa50e7450a4cf2b4f5c9dffd0035a1 backend=hccl
+[Gloo] Rank 1 is connected to 1 peer ranks. Expected number of connected peer ranks is : 1
+[Gloo] Rank 0 is connected to 1 peer ranks. Expected number of connected peer ranks is : 1
+[Gloo] Rank 1 is connected to 1 peer ranks. Expected number of connected peer ranks is : 1
+[Gloo] Rank 0 is connected to 1 peer ranks. Expected number of connected peer ranks is : 1
+[rank1]:[W1209 10:03:20.322517110 NPUCachingAllocator.cpp:204] Warning: The current CANN and HDK(driver) versions require processing for 32 padding size, with memory allocation. (function operator())
+[rank0]:[W1209 10:03:20.322517010 NPUCachingAllocator.cpp:204] Warning: The current CANN and HDK(driver) versions require processing for 32 padding size, with memory allocation. (function operator())
+[Gloo] Rank 0 is connected to 0 peer ranks. Expected number of connected peer ranks is : 0
+[Gloo] Rank 0 is connected to 0 peer ranks. Expected number of connected peer ranks is : 0
+[Gloo] Rank 0 is connected to 0 peer ranks. Expected number of connected peer ranks is : 0
+[Gloo] Rank 0 is connected to 0 peer ranks. Expected number of connected peer ranks is : 0
+[Gloo] Rank 0 is connected to 0 peer ranks. Expected number of connected peer ranks is : 0
+[Gloo] Rank 0 is connected to 0 peer ranks. Expected number of connected peer ranks is : 0
+[Gloo] Rank 0 is connected to 0 peer ranks. Expected number of connected peer ranks is : 0
+[Gloo] Rank 0 is connected to 0 peer ranks. Expected number of connected peer ranks is : 0
+[Gloo] Rank 0 is connected to 1 peer ranks. Expected number of connected peer ranks is : 1
+(Worker pid=149) INFO 12-09 10:03:21 [parallel_state.py:2461] rank 0 in world size 2 is assigned as DP rank 0, PP rank 0, PCP rank 0, TP rank 0, ETP rank 0, EP rank 0, EPLB rank N/A
+[Gloo] Rank 1 is connected to 1 peer ranks. Expected number of connected peer ranks is : 1
+[Gloo] Rank 0 is connected to 1 peer ranks. Expected number of connected peer ranks is : 1
+[Gloo] Rank 1 is connected to 1 peer ranks. Expected number of connected peer ranks is : 1
+(Worker pid=149) INFO 12-09 10:03:21 [worker.py:677] Static kernel compilation is disabled. SuperKernel is disabled.
+(Worker pid=149) INFO 12-09 10:03:21 [utils.py:180] Wrapping torch.cuda with torch.npu.
+INFO 12-09 10:03:21 [config.py:732] [vllm-ascend] [observability] - [runtime_config] worker leader persisted path=/workspace/runtime/config/runtime_config.json explicit_path=False (overwrote)
+INFO 12-09 10:03:21 [queue.py:78] [vllm-ascend] [observability] - [runtime_guard] action worker started name=runtime-guard-actions maxsize=64
+INFO 12-09 10:03:21 [queue.py:78] [vllm-ascend] [observability] - [runtime_guard] action worker started name=runtime-guard-actions maxsize=64
+INFO 12-09 10:03:21 [bus_worker.py:109] [vllm-ascend] [observability] - [runtime_guard] bus worker started name=runtime-guard-bus
+INFO 12-09 10:03:21 [bus_worker.py:109] [vllm-ascend] [observability] - [runtime_guard] bus worker started name=runtime-guard-bus
+(Worker_TP0 pid=149) INFO 12-09 10:03:22 [model_runner.py:421] Loading model from scratch...
+(Worker_TP0 pid=149) WARNING 12-09 10:03:23 [registry.py:294] Using a slow tokenizer. This might cause a significant slowdown. Consider using a fast tokenizer instead.
+(Worker_TP1 pid=150) WARNING 12-09 10:03:23 [registry.py:294] Using a slow tokenizer. This might cause a significant slowdown. Consider using a fast tokenizer instead.
+(Worker_TP0 pid=149) INFO 12-09 10:03:24 [qwen_gdn_linear_attn.py:396] Using Triton/FLA GDN prefill kernel (requested=auto, head_k_dim=128).
+(Worker_TP1 pid=150) INFO 12-09 10:03:26 [ple_embedding.py:410] PLE host storage: 80001792 rows x 128, dtype=torch.bfloat16, 19.074 GiB per rank
+(Worker_TP1 pid=150) INFO 12-09 10:03:26 [ple_layer.py:290] Initialized AMD PLE embedding language_model.model.layers.1.ple.ple_embedding.ngram_embedding: quantization_config=NoneType, quantization_method=Qwen4ExpPLEUnquantizedEmbeddingMethod, weight_dtype=torch.bfloat16, weight_device=cpu, pinned=True
+(Worker_TP0 pid=149) INFO 12-09 10:03:26 [ple_embedding.py:410] PLE host storage: 80001792 rows x 128, dtype=torch.bfloat16, 19.074 GiB per rank
+(Worker_TP0 pid=149) INFO 12-09 10:03:26 [ple_layer.py:290] Initialized AMD PLE embedding language_model.model.layers.1.ple.ple_embedding.ngram_embedding: quantization_config=NoneType, quantization_method=Qwen4ExpPLEUnquantizedEmbeddingMethod, weight_dtype=torch.bfloat16, weight_device=cpu, pinned=True
+(Worker_TP0 pid=149) INFO 12-09 10:03:28 [base_loader.py:149] Initializing model took 6.339515 seconds
+(Worker_TP0 pid=149) INFO 12-09 10:03:28 [weight_utils.py:1090] Filesystem type for checkpoints: EXT4. Checkpoint size: 105.84 GiB. Available RAM: 943.56 GiB.
+(Worker_TP0 pid=149) INFO 12-09 10:03:28 [weight_utils.py:1113] Auto-prefetch is disabled because the filesystem (EXT4) is not a recognized network FS (NFS/Lustre). If you want to force prefetching, start vLLM with --safetensors-load-strategy=prefetch.
+Loading safetensors checkpoint shards:   0% Completed | 0/33 [00:00<?, ?it/s]
+Loading safetensors checkpoint shards:   3% Completed | 1/33 [00:01<00:58,  1.83s/it]
+Loading safetensors checkpoint shards:   6% Completed | 2/33 [00:03<00:54,  1.75s/it]
+Loading safetensors checkpoint shards:   9% Completed | 3/33 [00:05<00:51,  1.70s/it]
+Loading safetensors checkpoint shards:  12% Completed | 4/33 [00:07<00:51,  1.78s/it]
+Loading safetensors checkpoint shards:  15% Completed | 5/33 [00:08<00:50,  1.82s/it]
+Loading safetensors checkpoint shards:  18% Completed | 6/33 [00:09<00:39,  1.45s/it]
+Loading safetensors checkpoint shards:  33% Completed | 11/33 [00:09<00:10,  2.16it/s]
+Loading safetensors checkpoint shards:  36% Completed | 12/33 [00:11<00:12,  1.73it/s]
+Loading safetensors checkpoint shards:  39% Completed | 13/33 [00:12<00:13,  1.46it/s]
+Loading safetensors checkpoint shards:  42% Completed | 14/33 [00:13<00:14,  1.31it/s]
+Loading safetensors checkpoint shards:  45% Completed | 15/33 [00:14<00:15,  1.20it/s]
+Loading safetensors checkpoint shards:  48% Completed | 16/33 [00:15<00:14,  1.15it/s]
+Loading safetensors checkpoint shards:  52% Completed | 17/33 [00:16<00:14,  1.09it/s]
+Loading safetensors checkpoint shards:  55% Completed | 18/33 [00:17<00:14,  1.05it/s]
+Loading safetensors checkpoint shards:  58% Completed | 19/33 [00:18<00:13,  1.01it/s]
+Loading safetensors checkpoint shards:  61% Completed | 20/33 [00:19<00:13,  1.01s/it]
+Loading safetensors checkpoint shards:  64% Completed | 21/33 [00:20<00:11,  1.03it/s]
+Loading safetensors checkpoint shards:  67% Completed | 22/33 [00:21<00:10,  1.01it/s]
+Loading safetensors checkpoint shards:  70% Completed | 23/33 [00:22<00:10,  1.02s/it]
+Loading safetensors checkpoint shards:  73% Completed | 24/33 [00:23<00:09,  1.03s/it]
+Loading safetensors checkpoint shards:  76% Completed | 25/33 [00:24<00:08,  1.04s/it]
+Loading safetensors checkpoint shards:  79% Completed | 26/33 [00:25<00:07,  1.05s/it]
+Loading safetensors checkpoint shards:  82% Completed | 27/33 [00:27<00:06,  1.16s/it]
+Loading safetensors checkpoint shards:  85% Completed | 28/33 [00:28<00:05,  1.09s/it]
+Loading safetensors checkpoint shards:  88% Completed | 29/33 [00:29<00:04,  1.14s/it]
+Loading safetensors checkpoint shards:  91% Completed | 30/33 [00:30<00:03,  1.02s/it]
+Loading safetensors checkpoint shards:  94% Completed | 31/33 [00:31<00:01,  1.00it/s]
+Loading safetensors checkpoint shards:  97% Completed | 32/33 [00:31<00:00,  1.12it/s]
+Loading safetensors checkpoint shards: 100% Completed | 33/33 [00:32<00:00,  1.20it/s]
+Loading safetensors checkpoint shards: 100% Completed | 33/33 [00:32<00:00,  1.02it/s]
+
+(Worker_TP0 pid=149) INFO 12-09 10:04:01 [default_loader.py:570] Loading weights took 32.50 seconds
+[1/2] c++ -MMD -MF partial_rotary_mul_quant.o.d -DTORCH_EXTENSION_NAME=partial_rotary_mul_quant -DTORCH_API_INCLUDE_EXTENSION_H -I/usr/local/python3.12.13/lib/python3.12/site-packages/fla_npu/opp/vendors/fla_npu_transformer/op_api/include -I/workspace/src/vllm-ascend/vllm_ascend/_cann_ops_custom/vendors/custom_transformer/op_api/include -I/usr/local/Ascend/cann-9.3.0.P253/opp/vendors/batch_invariant/op_api/include -I/usr/local/Ascend/cann-9.3.0.P253/include -I/usr/local/Ascend/cann-9.3.0.P253/include/aclnnop -I/usr/local/python3.12.13/lib/python3.12/site-packages/torch_npu/include -I/usr/local/python3.12.13/lib/python3.12/site-packages/torch_npu/include/third_party/hccl/inc -I/usr/local/python3.12.13/lib/python3.12/site-packages/torch_npu/include/third_party/acl/inc -I/usr/local/python3.12.13/lib/python3.12/site-packages/torch_npu/include/third_party/op-plugin -I/usr/local/Ascend/cann-9.3.0.P253/python/site-packages/cann_ops_transformer/common -isystem /usr/local/python3.12.13/lib/python3.12/site-packages/torch/include -isystem /usr/local/python3.12.13/lib/python3.12/site-packages/torch/include/torch/csrc/api/include -isystem /usr/local/python3.12.13/include/python3.12 -fPIC -std=c++17 -O3 -w -fPIC -fstack-protector-all -Wl,-z,relro,-z,now,-z,noexecstack -pie -s -fvisibility=hidden -D_FORTIFY_SOURCE=2 -D_GLIBCXX_USE_CXX11_ABI=1 -c /usr/local/Ascend/cann-9.3.0.P253/python/site-packages/cann_ops_transformer/csrc/posembedding/partial_rotary_mul_quant.cpp -o partial_rotary_mul_quant.o 
+[2/2] c++ partial_rotary_mul_quant.o -shared -L/usr/local/python3.12.13/lib/python3.12/site-packages/fla_npu/opp/vendors/fla_npu_transformer/op_api/lib -L/workspace/src/vllm-ascend/vllm_ascend/_cann_ops_custom/vendors/custom_transformer/op_api/lib -L/usr/local/Ascend/cann-9.3.0.P253/opp/vendors/batch_invariant/op_api/lib -L/usr/local/Ascend/cann-9.3.0.P253/lib64 -lascendcl -L/usr/local/python3.12.13/lib/python3.12/site-packages/torch_npu/lib -ltorch_npu -L/usr/local/python3.12.13/lib/python3.12/site-packages/torch/lib -lc10 -ltorch_cpu -ltorch -ltorch_python -o partial_rotary_mul_quant.so
+(Worker_TP1 pid=150) INFO 12-09 10:04:41 [hc_fused.py:310] Prepared TextGR FRACTAL_NZ copies for 81 modules (700448768 bytes)
+(Worker_TP0 pid=149) INFO 12-09 10:04:41 [hc_fused.py:310] Prepared TextGR FRACTAL_NZ copies for 81 modules (700448768 bytes)
+(Worker_TP1 pid=150) INFO 12-09 10:04:41 [hc_fused.py:310] Prepared TextGR FRACTAL_NZ copies for 81 modules (700448768 bytes)
+(Worker_TP0 pid=149) INFO 12-09 10:04:41 [hc_fused.py:310] Prepared TextGR FRACTAL_NZ copies for 81 modules (700448768 bytes)
+(Worker_TP0 pid=149) INFO 12-09 10:04:41 [utils.py:417] Backends selected for AscendQwen4ExpForConditionalGeneration (/model):
+(Worker_TP0 pid=149) INFO 12-09 10:04:41 [utils.py:417]   layer     | count | backend                  | modules
+(Worker_TP0 pid=149) INFO 12-09 10:04:41 [utils.py:417]   attention |    27 | TORCH_SDPA               | visual.blocks.[0-26].attn.attn
+(Worker_TP0 pid=149) INFO 12-09 10:04:41 [utils.py:417]   attention |    30 | GDN_ATTN                 | language_model.model.layers.[0-38 (30)].linear_attn
+(Worker_TP0 pid=149) INFO 12-09 10:04:41 [utils.py:417]   attention |     1 | PLE_SHORT_CONV_ATTN      | language_model.model.layers.[1].ple
+(Worker_TP0 pid=149) INFO 12-09 10:04:41 [utils.py:417]   attention |    10 | QWEN4_EXP_QSA_ASCEND     | language_model.model.layers.[3-39 (10)].self_attn
+(Worker_TP0 pid=149) INFO 12-09 10:04:41 [utils.py:417]   attention |    20 | QWEN4_EXP_QSA_INDEXER    | language_model.model.layers.[3-39 (10)].self_attn.indexer.{raw_key_cache,compressed_key_cache}
+(Worker_TP0 pid=149) INFO 12-09 10:04:41 [utils.py:417]   linear    |   586 | unquantized [w=bfloat16] | visual.merger.{linear_fc1,linear_fc2}, visual.blocks.[0-26].attn.{qkv,proj}, visual.blocks.[0-26].mlp.{linear_fc1,linear_fc2}, language_model.model.embed_tokens, language_model.model.layers.[0-38 (30)].linear_attn.{conv1d,in_proj_qkvz,in_proj_ba,out_proj}, language_model.model.layers.[0-39].mlp.{gate,shared_expert_gate}, language_model.model.layers.[0-39].mlp.shared_expert.{gate_up_proj,down_proj}, language_model.model.layers.[0-39].attn_hyper_connection.{input_mix_weight_down_block_inject,input_mix_weight_up}, language_model.model.layers.[0-39].mlp_hyper_connection.{input_mix_weight_down_block_inject,input_mix_weight_up}, language_model.model.layers.[1].ple.ple_embedding.ngram_embedding, language_model.model.layers.[1].ple.kv_proj, language_model.model.layers.[3-39 (10)].self_attn.{qkv_proj,o_proj}, language_model.model.layers.[3-39 (10)].self_attn.indexer.index_qk_proj, language_model.model.hyper_connection_mixer.{input_mix_weight_down,input_mix_weight_up}, language_model.lm_head
+(Worker_TP0 pid=149) INFO 12-09 10:04:41 [utils.py:417]   moe       |    40 | unquantized              | language_model.model.layers.[0-39].mlp.experts.routed_experts
+(Worker_TP0 pid=149) INFO 12-09 10:04:43 [model_runner.py:461] Model loading took 34.24 GiB memory and 81.220013 seconds
+(Worker_TP0 pid=149) INFO 12-09 10:04:43 [interface.py:805] Setting kv cache block size to 128 for QWEN4_EXP_QSA_INDEXER/QWEN4_EXP_QSA_ASCEND backend(s).
+(Worker_TP0 pid=149) INFO 12-09 10:04:43 [interface.py:1195] Setting attention block size to 640 tokens to ensure that attention page size is >= mamba page size.
+(Worker_TP0 pid=149) INFO 12-09 10:04:43 [interface.py:1222] Padding mamba page size by 19.40% to ensure that mamba page size and attention page size are exactly equal.
+(Worker_TP1 pid=150) INFO 12-09 10:04:43 [model_runner.py:461] Model loading took 34.24 GiB memory and 82.144516 seconds
+(Worker_TP1 pid=150) INFO 12-09 10:04:43 [interface.py:805] Setting kv cache block size to 128 for QWEN4_EXP_QSA_INDEXER/QWEN4_EXP_QSA_ASCEND backend(s).
+(Worker_TP1 pid=150) INFO 12-09 10:04:43 [interface.py:1195] Setting attention block size to 640 tokens to ensure that attention page size is >= mamba page size.
+(Worker_TP1 pid=150) INFO 12-09 10:04:43 [interface.py:1222] Padding mamba page size by 19.40% to ensure that mamba page size and attention page size are exactly equal.
+(EngineCore pid=130) INFO 12-09 10:04:43 [utils.py:428] Using BLNHC KV cache layout.
+(EngineCore pid=130) INFO 12-09 10:04:43 [cache_config.py:631] Using Qwen4 cache grouping: 20 main/compressed owners, 10 raw circular owners, 6 total cache groups
+(Worker_TP0 pid=149) WARNING 12-09 10:04:55 [encoder_cache_manager.py:378] Raising encoder_cache_size from 2048 to 16384 tokens so one image item fits.
+(Worker_TP1 pid=150) WARNING 12-09 10:04:56 [encoder_cache_manager.py:378] Raising encoder_cache_size from 2048 to 16384 tokens so one image item fits.
+(Worker_TP0 pid=149) INFO 12-09 10:04:56 [encoder_runner.py:133] Encoder cache will be initialized with a budget of 16384 tokens, and profiled with 1 image items of the maximum feature size.
+(Worker_TP0 pid=149) INFO 12-09 10:04:58 [encoder_runner.py:155] Encoder cache can hold 16384 tokens of image embeddings across requests (0.06 GiB, taken from the KV cache).
+[1/2] c++ -MMD -MF text_gated_residual.o.d -DTORCH_EXTENSION_NAME=text_gated_residual -DTORCH_API_INCLUDE_EXTENSION_H -I/usr/local/python3.12.13/lib/python3.12/site-packages/fla_npu/opp/vendors/fla_npu_transformer/op_api/include -I/workspace/src/vllm-ascend/vllm_ascend/_cann_ops_custom/vendors/custom_transformer/op_api/include -I/usr/local/Ascend/cann-9.3.0.P253/opp/vendors/batch_invariant/op_api/include -I/usr/local/Ascend/cann-9.3.0.P253/include -I/usr/local/Ascend/cann-9.3.0.P253/include/aclnnop -I/usr/local/python3.12.13/lib/python3.12/site-packages/torch_npu/include -I/usr/local/python3.12.13/lib/python3.12/site-packages/torch_npu/include/third_party/hccl/inc -I/usr/local/python3.12.13/lib/python3.12/site-packages/torch_npu/include/third_party/acl/inc -I/usr/local/python3.12.13/lib/python3.12/site-packages/torch_npu/include/third_party/op-plugin -I/usr/local/Ascend/cann-9.3.0.P253/python/site-packages/cann_ops_transformer/common -isystem /usr/local/python3.12.13/lib/python3.12/site-packages/torch/include -isystem /usr/local/python3.12.13/lib/python3.12/site-packages/torch/include/torch/csrc/api/include -isystem /usr/local/python3.12.13/include/python3.12 -fPIC -std=c++17 -O3 -w -fPIC -fstack-protector-all -Wl,-z,relro,-z,now,-z,noexecstack -pie -s -fvisibility=hidden -D_FORTIFY_SOURCE=2 -D_GLIBCXX_USE_CXX11_ABI=1 -c /usr/local/Ascend/cann-9.3.0.P253/python/site-packages/cann_ops_transformer/csrc/mhc/text_gated_residual.cpp -o text_gated_residual.o 
+[2/2] c++ text_gated_residual.o -shared -L/usr/local/python3.12.13/lib/python3.12/site-packages/fla_npu/opp/vendors/fla_npu_transformer/op_api/lib -L/workspace/src/vllm-ascend/vllm_ascend/_cann_ops_custom/vendors/custom_transformer/op_api/lib -L/usr/local/Ascend/cann-9.3.0.P253/opp/vendors/batch_invariant/op_api/lib -L/usr/local/Ascend/cann-9.3.0.P253/lib64 -lascendcl -L/usr/local/python3.12.13/lib/python3.12/site-packages/torch_npu/lib -ltorch_npu -L/usr/local/python3.12.13/lib/python3.12/site-packages/torch/lib -lc10 -ltorch_cpu -ltorch -ltorch_python -o text_gated_residual.so
+(EngineCore pid=130) INFO 12-09 10:05:45 [shm_broadcast.py:878] No available shared memory broadcast block found in 60 seconds. This typically happens when some processes are hanging or doing some time-consuming work (e.g. compilation, weight/kv cache quantization).
+(EngineCore pid=130) INFO 12-09 10:06:45 [shm_broadcast.py:878] No available shared memory broadcast block found in 60 seconds. This typically happens when some processes are hanging or doing some time-consuming work (e.g. compilation, weight/kv cache quantization).
+(Worker_TP0 pid=149) INFO 12-09 10:07:02 [cache_config.py:631] Using Qwen4 cache grouping: 20 main/compressed owners, 10 raw circular owners, 6 total cache groups
+(Worker_TP0 pid=149) INFO 12-09 10:07:02 [worker.py:856] Available KV cache memory: 17.98 GiB
+(Worker_TP1 pid=150) INFO 12-09 10:07:02 [cache_config.py:631] Using Qwen4 cache grouping: 20 main/compressed owners, 10 raw circular owners, 6 total cache groups
+(EngineCore pid=130) INFO 12-09 10:07:02 [cache_config.py:688] Qwen4 cache pool: 2711 blocks, shared page 655360 bytes, pool block 7121856 bytes, available 0 bytes
+(EngineCore pid=130) INFO 12-09 10:07:02 [kv_cache_utils.py:1123] NPU KV cache size: 1,456,295 tokens, Maximum concurrency for 32,768 tokens per request: 44.44x
+(EngineCore pid=130) INFO 12-09 10:07:02 [kv_cache_utils.py:838] kv cache group sizes (4, 640, 640, 640, 640, 640)
+(EngineCore pid=130) INFO 12-09 10:07:02 [kv_cache_utils.py:839] kv lcm block sizes 640
+(Worker_TP0 pid=149) INFO 12-09 10:07:03 [worker.py:1164] Free memory on device (60.52/60.96 GiB) on startup. Desired GPU memory utilization is (0.9, 54.86 GiB). Actual usage: 34.24 GiB for weights, 2.16 GiB for peak activation, 0.49 GiB for non-torch memory, 0.0 GiB for NPU graph memory. Replace gpu_memory_utilization with `--kv-cache-memory=19151036928` (17.84 GiB) to fit into requested memory, or `--kv-cache-memory=25229722112` (23.5 GiB) to fully utilize NPU free memory. Current KV cache memory: 17.98 GiB. After warmup: torch reserved memory 52.26 GiB, torch allocated memory 52.23 GiB.
+(Worker_TP1 pid=150) INFO 12-09 10:07:03 [worker.py:1164] Free memory on device (60.58/60.96 GiB) on startup. Desired GPU memory utilization is (0.9, 54.86 GiB). Actual usage: 34.24 GiB for weights, 2.16 GiB for peak activation, 0.48 GiB for non-torch memory, 0.0 GiB for NPU graph memory. Replace gpu_memory_utilization with `--kv-cache-memory=19155251712` (17.84 GiB) to fit into requested memory, or `--kv-cache-memory=25295901184` (23.56 GiB) to fully utilize NPU free memory. Current KV cache memory: 17.99 GiB. After warmup: torch reserved memory 52.26 GiB, torch allocated memory 52.23 GiB.
+(Worker_TP1 pid=150) INFO 12-09 10:07:09 [cpu_binding.py:539] [cpu_bind_mode] mode=topo_affinity rank=1 visible_npus=[0, 1]
+(Worker_TP1 pid=150) WARNING 12-09 10:07:09 [worker.py:1185] Bind cpus failed in rank1: CPUs available in 'Cpus_allowed_list' conflict with NUMA affinity. Skip binding cpu.
+(Worker_TP0 pid=149) INFO 12-09 10:07:09 [cpu_binding.py:539] [cpu_bind_mode] mode=topo_affinity rank=0 visible_npus=[0, 1]
+(Worker_TP0 pid=149) WARNING 12-09 10:07:09 [worker.py:1185] Bind cpus failed in rank0: CPUs available in 'Cpus_allowed_list' conflict with NUMA affinity. Skip binding cpu.
+(EngineCore pid=130) INFO 12-09 10:07:10 [core.py:444] init engine (profile, create kv cache, warmup model) took 146.16 s
+(EngineCore pid=130) WARNING 12-09 10:07:11 [registry.py:294] Using a slow tokenizer. This might cause a significant slowdown. Consider using a fast tokenizer instead.
+(EngineCore pid=130) WARNING 12-09 10:07:24 [encoder_cache_manager.py:378] Raising encoder_cache_size from 2048 to 16384 tokens so one image item fits.
+(EngineCore pid=130) INFO 12-09 10:07:25 [vllm.py:1582] Resolved Engram configuration: EngramConfig(cpu_offload=True, disk_offload=False, embedding_across_dp=False, dp_shared_memory=False, use_thp=False, peer_group_size=0, peer_group_transport='nvlink', peer_group_fetch='sync', peer_group_rdma_inflight=8, peer_group_thp_dir=None, peer_group_store=None)
+(EngineCore pid=130) WARNING 12-09 10:07:25 [vllm.py:1890] Enforce eager set, disabling torch.compile, CUDAGraphs, and JIT kernel warmup. This is equivalent to setting -cc.mode=none -cc.cudagraph_mode=none and --kernel_config.enable_jit_warmup=False
+(EngineCore pid=130) WARNING 12-09 10:07:25 [vllm.py:1914] Inductor compilation was disabled by user settings, optimizations settings that are only active during inductor compilation will be ignored.
+(EngineCore pid=130) INFO 12-09 10:07:25 [kernel.py:580] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['native'], fused_add_rms_norm=['native'], gelu_and_mul_sparse=['native'], rotary_embedding=['native'], rotary_embedding_query_only=['native'])
+(EngineCore pid=130) INFO 12-09 10:07:25 [vllm.py:2114] Cudagraph is disabled under eager mode
+(EngineCore pid=130) INFO 12-09 10:07:25 [utils.py:219] No ModelSlim quantization signature detected from model files for "/model". To force a quantization method, pass "--quantization <method>" explicitly.
+(EngineCore pid=130) INFO 12-09 10:07:25 [platform.py:1660] Compilation disabled, using eager mode by default
+(EngineCore pid=130) INFO 12-09 10:07:29 [platform.py:2110] Set PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
+(EngineCore pid=130) INFO 12-09 10:07:29 [compilation.py:428] Enabled custom fusions: norm_quant, act_quant
+(APIServer pid=1) INFO 12-09 10:07:29 [entry.py:135] Supported tasks: ['generate']
+(APIServer pid=1) INFO 12-09 10:07:29 [factories.py:107] Scale-out endpoints are disabled. Restart vllm serve with --enable-scale-out to enable them.
+(APIServer pid=1) INFO 12-09 10:07:30 [parser_manager.py:36] "auto" tool choice has been enabled.
+(APIServer pid=1) WARNING 12-09 10:07:30 [model.py:2127] Default vLLM sampling parameters have been overridden by the model's `generation_config.json`: `{'temperature': 1.0, 'top_k': 20, 'top_p': 0.95}`. If this is not intended, please relaunch vLLM instance with `--generation-config vllm`.
+(APIServer pid=1) INFO 12-09 10:07:30 [entry.py:139] Starting vLLM server on http://0.0.0.0:8000
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:189] Available routes are:
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /openapi.json, Methods: HEAD, GET
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /docs, Methods: HEAD, GET
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /docs/oauth2-redirect, Methods: HEAD, GET
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /redoc, Methods: HEAD, GET
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /load, Methods: GET
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /version, Methods: GET
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /kv_event_sources, Methods: GET
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /health, Methods: GET
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /metrics, Methods: GET
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /tokenize, Methods: POST
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /detokenize, Methods: POST
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /set_metrics_level, Methods: POST
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /v1/models, Methods: GET
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /v1/systemone, Methods: POST
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /v1/decisions, Methods: POST
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /ping, Methods: GET
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /ping, Methods: POST
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /invocations, Methods: POST
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /v1/chat/completions, Methods: POST
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /v1/chat/completions/batch, Methods: POST
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /v1/responses, Methods: POST
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /v1/responses/{response_id}, Methods: GET
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /v1/responses/{response_id}/cancel, Methods: POST
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /v1/completions, Methods: POST
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /v1/messages, Methods: POST
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /v1/messages/count_tokens, Methods: POST
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /generative_scoring, Methods: POST
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /scale_elastic_ep, Methods: POST
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /is_scaling_elastic_ep, Methods: POST
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /v1/chat/completions/render, Methods: POST (disabled)
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /v1/messages/render, Methods: POST (disabled)
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /v1/completions/render, Methods: POST (disabled)
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /v1/responses/render, Methods: POST (disabled)
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /v1/chat/completions/derender, Methods: POST (disabled)
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /v1/completions/derender, Methods: POST (disabled)
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /inference/v1/generate, Methods: POST (disabled)
+(APIServer pid=1) INFO 12-09 10:07:30 [launcher.py:199] Route: /inference/v1/abort_requests, Methods: POST (disabled)
+INFO:     Started server process [1]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     172.17.0.1:53850 - "GET /health HTTP/1.1" 200 OK
+INFO:     172.17.0.1:53852 - "GET /health HTTP/1.1" 200 OK
+INFO:     172.17.0.1:53854 - "GET /health HTTP/1.1" 200 OK
+INFO:     172.17.0.1:53856 - "GET /v1/models HTTP/1.1" 200 OK

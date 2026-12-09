@@ -1,0 +1,8 @@
+{
+  "errors": [
+    {
+      "code": "DENIED",
+      "message": "Access to this resource is denied"
+    }
+  ]
+}

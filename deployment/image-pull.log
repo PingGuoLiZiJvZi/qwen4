@@ -1,0 +1,25 @@
+quay.nju.edu.cn/ascend/vllm-ascend@sha256:79911ba10303695677c1996ba67faddfb40383457fd47ac81fad61ae45c5e22e: Pulling from ascend/vllm-ascend
+4370eae4830c: Pulling fs layer
+0cf4d82f5da0: Pulling fs layer
+0764ce352d37: Pulling fs layer
+4467e83f6ca2: Pulling fs layer
+d0f2f2f7db38: Pulling fs layer
+726221919d6e: Pulling fs layer
+b0fb20f5df3d: Pulling fs layer
+859fc1c63eaa: Pulling fs layer
+f05bb208137f: Pulling fs layer
+8540b7a1ecdf: Pulling fs layer
+cdf2db252df1: Pulling fs layer
+5d9eb55c0f41: Pulling fs layer
+2649a57b1a91: Pulling fs layer
+e033235a66e9: Pulling fs layer
+ea46c5e2f45d: Pulling fs layer
+ed389dd3eaf3: Pulling fs layer
+4370eae4830c: Already exists
+726221919d6e: Already exists
+d0f2f2f7db38: Already exists
+8540b7a1ecdf: Already exists
+5d9eb55c0f41: Already exists
+859fc1c63eaa: Already exists
+ed389dd3eaf3: Already exists
+2649a57b1a91: Download complete

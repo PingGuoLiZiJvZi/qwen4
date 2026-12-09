@@ -1,0 +1,6 @@
+4096-in / 4096-out，batch=1；固定 1 遍冷启动预热 + 1 遍热请求
+结果文件：/home/apo/qwen4/deployment/benchmarks/20261209T101429.510103Z.json
+开始冷启动预热（不计入汇总）
+冷启动预热首 token：TTFT=0.9397s
+冷启动预热 decode：512/4096
+测试未完成：interrupted；结果保存在 /home/apo/qwen4/deployment/benchmarks/20261209T101429.510103Z.json

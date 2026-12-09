@@ -1,0 +1,513 @@
+{
+  "architecture": "arm64",
+  "config": {
+    "Env": [
+      "PATH=/usr/local/Ascend/nnal/atb/latest/atb/cxx_abi_1/bin:/usr/local/Ascend/ascend-toolkit/latest/bin:/usr/local/Ascend/ascend-toolkit/latest/compiler/ccec_compiler/bin:/usr/local/Ascend/ascend-toolkit/latest/tools/ccec_compiler/bin:/usr/local/Ascend/cann/tools/show_kernel_debug_data:/usr/local/Ascend/cann/tools/msobjdump:/usr/local/Ascend/cann/bin:/usr/local/Ascend/cann/tools/ccec_compiler/bin:/usr/local/Ascend/cann/tools/profiler/bin:/usr/local/Ascend/cann/tools/ascend_system_advisor/asys:/usr/local/python3.12.13/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "CANN_VERSION=9.3.0",
+      "LD_LIBRARY_PATH=/usr/local/Ascend/cann/lib64:/usr/local/Ascend/cann/lib64/plugin/opskernel:/usr/local/Ascend/cann/lib64/plugin/nnengine:/usr/local/Ascend/cann/opp/built-in/op_impl/ai_core/tbe/op_tiling:/usr/local/Ascend/driver/lib64:/usr/local/Ascend/driver/lib64/common:/usr/local/Ascend/driver/lib64/driver:/usr/local/Ascend/nnal/atb/latest/atb/cxx_abi_1/lib:/usr/local/Ascend/nnal/atb/latest/atb/cxx_abi_1/examples:/usr/local/Ascend/nnal/atb/latest/atb/cxx_abi_1/tests/atbopstest:/usr/local/Ascend/ascend-toolkit/latest/tools/aml/lib64:/usr/local/Ascend/ascend-toolkit/latest/tools/aml/lib64/plugin:/usr/local/Ascend/ascend-toolkit/latest/lib64:/usr/local/Ascend/ascend-toolkit/latest/lib64/plugin/opskernel:/usr/local/Ascend/ascend-toolkit/latest/lib64/plugin/nnengine:/usr/local/Ascend/ascend-toolkit/latest/opp/built-in/op_impl/ai_core/tbe/op_tiling:/usr/local/python3.12.13/lib:",
+      "ASCEND_TOOLKIT_HOME=/usr/local/Ascend/cann",
+      "ASCEND_TOOLKIT_LATEST_HOME=/usr/local/Ascend/ascend-toolkit/latest",
+      "PYTHONPATH=/usr/local/Ascend/ascend-toolkit/latest/python/site-packages:/usr/local/Ascend/ascend-toolkit/latest/opp/built-in/op_impl/ai_core/tbe:/usr/local/Ascend/cann/python/site-packages:/usr/local/Ascend/cann/opp/built-in/op_impl/ai_core/tbe:",
+      "ASCEND_AICPU_PATH=/usr/local/Ascend/cann",
+      "ASCEND_OPP_PATH=/usr/local/Ascend/cann/opp",
+      "TOOLCHAIN_HOME=/usr/local/Ascend/cann/toolkit",
+      "ASCEND_HOME_PATH=/usr/local/Ascend/cann",
+      "CMAKE_PREFIX_PATH=/usr/local/Ascend/cann/toolkit/tools/tikicpulib/lib/cmake:/usr/local/Ascend/cann/lib64/cmake",
+      "ATB_HOME_PATH=/usr/local/Ascend/nnal/atb/latest/atb/cxx_abi_1",
+      "ATB_STREAM_SYNC_EVERY_KERNEL_ENABLE=0",
+      "ATB_STREAM_SYNC_EVERY_RUNNER_ENABLE=0",
+      "ATB_STREAM_SYNC_EVERY_OPERATION_ENABLE=0",
+      "ATB_OPSRUNNER_KERNEL_CACHE_LOCAL_COUNT=1",
+      "ATB_OPSRUNNER_KERNEL_CACHE_GLOABL_COUNT=5",
+      "ATB_WORKSPACE_MEM_ALLOC_ALG_TYPE=1",
+      "ATB_COMPARE_TILING_EVERY_KERNEL=0",
+      "ATB_SHARE_MEMORY_NAME_SUFFIX=",
+      "ATB_MATMUL_SHUFFLE_K_ENABLE=1",
+      "LCCL_DETERMINISTIC=0",
+      "LCCL_PARALLEL=0",
+      "ATB_CXX_ABI=1",
+      "DEBIAN_FRONTEND=noninteractive",
+      "SOC_VERSION=ascend910b1",
+      "TASK_QUEUE_ENABLE=1",
+      "OMP_NUM_THREADS=1"
+    ],
+    "Entrypoint": [
+      "/bin/bash",
+      "-c",
+      "    source /usr/local/Ascend/ascend-toolkit/set_env.sh &&     source /usr/local/Ascend/cann/share/info/ascendnpu-ir/bin/set_env.sh &&     source /usr/local/Ascend/nnal/atb/set_env.sh --cxx_abi=${ATB_CXX_ABI:-1}&&     exec \"$@\"",
+      "--"
+    ],
+    "Cmd": [
+      "/bin/bash"
+    ],
+    "WorkingDir": "/workspace",
+    "Labels": {
+      "org.opencontainers.image.version": "22.04"
+    },
+    "ArgsEscaped": true,
+    "Shell": [
+      "/bin/bash",
+      "-c"
+    ]
+  },
+  "created": "2026-12-04T15:35:23.361381352Z",
+  "history": [
+    {
+      "created": "2026-09-24T22:24:49.245878693Z",
+      "created_by": "/bin/sh -c #(nop)  ARG RELEASE",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-09-24T22:24:49.295723449Z",
+      "created_by": "/bin/sh -c #(nop)  ARG LAUNCHPAD_BUILD_ARCH",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-09-24T22:24:49.345370129Z",
+      "created_by": "/bin/sh -c #(nop)  LABEL org.opencontainers.image.version=22.04",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-09-24T22:24:51.683473891Z",
+      "created_by": "/bin/sh -c #(nop) ADD file:58bfc1b17a1e2fc6a3ed29355c9baf1c70e13393e0632376cd7d67572c65ba25 in / "
+    },
+    {
+      "created": "2026-09-24T22:24:51.964390881Z",
+      "created_by": "/bin/sh -c #(nop)  CMD [\"/bin/bash\"]",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ARG TARGETPLATFORM=linux/arm64",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ARG SOC_VERSION=910b",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ARG CANN_SHORT_VERSION=9.3.0",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV CANN_VERSION=9.3.0",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ARG PY_VERSION=3.12.13",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV PATH=/usr/local/python3.12.13/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV LD_LIBRARY_PATH=/usr/local/python3.12.13/lib:",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV ASCEND_TOOLKIT_HOME=/usr/local/Ascend/cann",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV ASCEND_TOOLKIT_LATEST_HOME=/usr/local/Ascend/ascend-toolkit/latest",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV PYTHONPATH=/usr/local/Ascend/cann/python/site-packages:/usr/local/Ascend/cann/opp/built-in/op_impl/ai_core/tbe:",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV PYTHONPATH=/usr/local/Ascend/ascend-toolkit/latest/python/site-packages:/usr/local/Ascend/ascend-toolkit/latest/opp/built-in/op_impl/ai_core/tbe:/usr/local/Ascend/cann/python/site-packages:/usr/local/Ascend/cann/opp/built-in/op_impl/ai_core/tbe:",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV PATH=/usr/local/Ascend/cann/bin:/usr/local/Ascend/cann/tools/ccec_compiler/bin:/usr/local/Ascend/cann/tools/profiler/bin:/usr/local/Ascend/cann/tools/ascend_system_advisor/asys:/usr/local/python3.12.13/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV PATH=/usr/local/Ascend/cann/tools/show_kernel_debug_data:/usr/local/Ascend/cann/tools/msobjdump:/usr/local/Ascend/cann/bin:/usr/local/Ascend/cann/tools/ccec_compiler/bin:/usr/local/Ascend/cann/tools/profiler/bin:/usr/local/Ascend/cann/tools/ascend_system_advisor/asys:/usr/local/python3.12.13/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV PATH=/usr/local/Ascend/ascend-toolkit/latest/bin:/usr/local/Ascend/ascend-toolkit/latest/compiler/ccec_compiler/bin:/usr/local/Ascend/ascend-toolkit/latest/tools/ccec_compiler/bin:/usr/local/Ascend/cann/tools/show_kernel_debug_data:/usr/local/Ascend/cann/tools/msobjdump:/usr/local/Ascend/cann/bin:/usr/local/Ascend/cann/tools/ccec_compiler/bin:/usr/local/Ascend/cann/tools/profiler/bin:/usr/local/Ascend/cann/tools/ascend_system_advisor/asys:/usr/local/python3.12.13/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV ASCEND_AICPU_PATH=/usr/local/Ascend/cann",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV ASCEND_OPP_PATH=/usr/local/Ascend/cann/opp",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV TOOLCHAIN_HOME=/usr/local/Ascend/cann/toolkit",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV ASCEND_HOME_PATH=/usr/local/Ascend/cann",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV CMAKE_PREFIX_PATH=/usr/local/Ascend/cann/toolkit/tools/tikicpulib/lib/cmake:/usr/local/Ascend/cann/lib64/cmake",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV ATB_HOME_PATH=/usr/local/Ascend/nnal/atb/latest/atb/cxx_abi_1",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV LD_LIBRARY_PATH=/usr/local/Ascend/ascend-toolkit/latest/lib64:/usr/local/Ascend/ascend-toolkit/latest/lib64/plugin/opskernel:/usr/local/Ascend/ascend-toolkit/latest/lib64/plugin/nnengine:/usr/local/Ascend/ascend-toolkit/latest/opp/built-in/op_impl/ai_core/tbe/op_tiling:/usr/local/python3.12.13/lib:",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV LD_LIBRARY_PATH=/usr/local/Ascend/ascend-toolkit/latest/tools/aml/lib64:/usr/local/Ascend/ascend-toolkit/latest/tools/aml/lib64/plugin:/usr/local/Ascend/ascend-toolkit/latest/lib64:/usr/local/Ascend/ascend-toolkit/latest/lib64/plugin/opskernel:/usr/local/Ascend/ascend-toolkit/latest/lib64/plugin/nnengine:/usr/local/Ascend/ascend-toolkit/latest/opp/built-in/op_impl/ai_core/tbe/op_tiling:/usr/local/python3.12.13/lib:",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV LD_LIBRARY_PATH=/usr/local/Ascend/nnal/atb/latest/atb/cxx_abi_1/lib:/usr/local/Ascend/nnal/atb/latest/atb/cxx_abi_1/examples:/usr/local/Ascend/nnal/atb/latest/atb/cxx_abi_1/tests/atbopstest:/usr/local/Ascend/ascend-toolkit/latest/tools/aml/lib64:/usr/local/Ascend/ascend-toolkit/latest/tools/aml/lib64/plugin:/usr/local/Ascend/ascend-toolkit/latest/lib64:/usr/local/Ascend/ascend-toolkit/latest/lib64/plugin/opskernel:/usr/local/Ascend/ascend-toolkit/latest/lib64/plugin/nnengine:/usr/local/Ascend/ascend-toolkit/latest/opp/built-in/op_impl/ai_core/tbe/op_tiling:/usr/local/python3.12.13/lib:",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV LD_LIBRARY_PATH=/usr/local/Ascend/driver/lib64:/usr/local/Ascend/driver/lib64/common:/usr/local/Ascend/driver/lib64/driver:/usr/local/Ascend/nnal/atb/latest/atb/cxx_abi_1/lib:/usr/local/Ascend/nnal/atb/latest/atb/cxx_abi_1/examples:/usr/local/Ascend/nnal/atb/latest/atb/cxx_abi_1/tests/atbopstest:/usr/local/Ascend/ascend-toolkit/latest/tools/aml/lib64:/usr/local/Ascend/ascend-toolkit/latest/tools/aml/lib64/plugin:/usr/local/Ascend/ascend-toolkit/latest/lib64:/usr/local/Ascend/ascend-toolkit/latest/lib64/plugin/opskernel:/usr/local/Ascend/ascend-toolkit/latest/lib64/plugin/nnengine:/usr/local/Ascend/ascend-toolkit/latest/opp/built-in/op_impl/ai_core/tbe/op_tiling:/usr/local/python3.12.13/lib:",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV LD_LIBRARY_PATH=/usr/local/Ascend/cann/lib64:/usr/local/Ascend/cann/lib64/plugin/opskernel:/usr/local/Ascend/cann/lib64/plugin/nnengine:/usr/local/Ascend/cann/opp/built-in/op_impl/ai_core/tbe/op_tiling:/usr/local/Ascend/driver/lib64:/usr/local/Ascend/driver/lib64/common:/usr/local/Ascend/driver/lib64/driver:/usr/local/Ascend/nnal/atb/latest/atb/cxx_abi_1/lib:/usr/local/Ascend/nnal/atb/latest/atb/cxx_abi_1/examples:/usr/local/Ascend/nnal/atb/latest/atb/cxx_abi_1/tests/atbopstest:/usr/local/Ascend/ascend-toolkit/latest/tools/aml/lib64:/usr/local/Ascend/ascend-toolkit/latest/tools/aml/lib64/plugin:/usr/local/Ascend/ascend-toolkit/latest/lib64:/usr/local/Ascend/ascend-toolkit/latest/lib64/plugin/opskernel:/usr/local/Ascend/ascend-toolkit/latest/lib64/plugin/nnengine:/usr/local/Ascend/ascend-toolkit/latest/opp/built-in/op_impl/ai_core/tbe/op_tiling:/usr/local/python3.12.13/lib:",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV PATH=/usr/local/Ascend/nnal/atb/latest/atb/cxx_abi_1/bin:/usr/local/Ascend/ascend-toolkit/latest/bin:/usr/local/Ascend/ascend-toolkit/latest/compiler/ccec_compiler/bin:/usr/local/Ascend/ascend-toolkit/latest/tools/ccec_compiler/bin:/usr/local/Ascend/cann/tools/show_kernel_debug_data:/usr/local/Ascend/cann/tools/msobjdump:/usr/local/Ascend/cann/bin:/usr/local/Ascend/cann/tools/ccec_compiler/bin:/usr/local/Ascend/cann/tools/profiler/bin:/usr/local/Ascend/cann/tools/ascend_system_advisor/asys:/usr/local/python3.12.13/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV ATB_STREAM_SYNC_EVERY_KERNEL_ENABLE=0",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV ATB_STREAM_SYNC_EVERY_RUNNER_ENABLE=0",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV ATB_STREAM_SYNC_EVERY_OPERATION_ENABLE=0",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV ATB_OPSRUNNER_KERNEL_CACHE_LOCAL_COUNT=1",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV ATB_OPSRUNNER_KERNEL_CACHE_GLOABL_COUNT=5",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV ATB_WORKSPACE_MEM_ALLOC_ALG_TYPE=1",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV ATB_COMPARE_TILING_EVERY_KERNEL=0",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV ATB_SHARE_MEMORY_NAME_SUFFIX=",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV ATB_MATMUL_SHUFFLE_K_ENABLE=1",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV LCCL_DETERMINISTIC=0",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV LCCL_PARALLEL=0",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "ENV ATB_CXX_ABI=1",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "SHELL [/bin/bash -c]",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-03T12:13:15.007693285Z",
+      "created_by": "RUN |4 TARGETPLATFORM=linux/arm64 SOC_VERSION=910b CANN_SHORT_VERSION=9.3.0 PY_VERSION=3.12.13 /bin/bash -c apt-get update     && DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y         apt-transport-https         ca-certificates         bash         libc6         libsqlite3-dev         gcc         g++         make         cmake         git         vim         wget         jq         curl         build-essential         libnuma-dev     && apt-get clean     && rm -rf /var/lib/apt/lists/*     && rm -rf /var/tmp/*     && rm -rf /tmp/* # buildkit",
+      "comment": "buildkit.dockerfile.v0"
+    },
+    {
+      "created": "2026-12-03T12:13:36.292253036Z",
+      "created_by": "RUN |4 TARGETPLATFORM=linux/arm64 SOC_VERSION=910b CANN_SHORT_VERSION=9.3.0 PY_VERSION=3.12.13 /bin/bash -c if [ \"${TARGETPLATFORM}\" = \"linux/arm64\" ] && [ \"${SOC_VERSION}\" = \"950\" ]; then         apt-get update &&         apt-get install -y --no-install-recommends libnl-3-dev libnl-genl-3-dev &&         wget --quiet https://mirrors.huaweicloud.com/ascend/archive/deb/unifiedbus/common/umdk-urma-26.06.0-B016.glibc217.aarch64.deb.tar.gz -O /tmp/umdk-urma.tar.gz &&         mkdir /tmp/umdk_pkgs &&         tar -mzxf /tmp/umdk-urma.tar.gz -C /tmp/umdk_pkgs &&         dpkg -i /tmp/umdk_pkgs/*.deb &&         ldconfig &&         apt-get clean &&         rm -rf /var/lib/apt/lists/* &&         rm -rf /tmp/*;     else         echo \"Non-950-arm64 platform, skipping URMA installation\";     fi # buildkit",
+      "comment": "buildkit.dockerfile.v0"
+    },
+    {
+      "created": "2026-12-03T13:31:58.236097942Z",
+      "created_by": "COPY /usr/local/python3.12.13 /usr/local/python3.12.13 # buildkit",
+      "comment": "buildkit.dockerfile.v0"
+    },
+    {
+      "created": "2026-12-03T13:33:52.329607697Z",
+      "created_by": "COPY /usr/local/Ascend /usr/local/Ascend # buildkit",
+      "comment": "buildkit.dockerfile.v0"
+    },
+    {
+      "created": "2026-12-03T13:33:53.224518608Z",
+      "created_by": "COPY /etc/Ascend /etc/Ascend # buildkit",
+      "comment": "buildkit.dockerfile.v0"
+    },
+    {
+      "created": "2026-12-03T13:33:53.330158386Z",
+      "created_by": "RUN |4 TARGETPLATFORM=linux/arm64 SOC_VERSION=910b CANN_SHORT_VERSION=9.3.0 PY_VERSION=3.12.13 /bin/bash -c set -e;     if [ ! -e /usr/local/Ascend/cann ]; then echo \"CANN installer canonical link /usr/local/Ascend/cann not found\"; exit 1; fi # buildkit",
+      "comment": "buildkit.dockerfile.v0"
+    },
+    {
+      "created": "2026-12-03T13:33:53.435396417Z",
+      "created_by": "RUN |4 TARGETPLATFORM=linux/arm64 SOC_VERSION=910b CANN_SHORT_VERSION=9.3.0 PY_VERSION=3.12.13 /bin/bash -c CANN_TOOLKIT_ENV_FILE=\"/usr/local/Ascend/ascend-toolkit/set_env.sh\" &&     CANN_BISHENG_ENV_FILE=\"/usr/local/Ascend/cann/share/info/ascendnpu-ir/bin/set_env.sh\" &&     CANN_NNAL_ENV_FILE=\"/usr/local/Ascend/nnal/atb/set_env.sh --cxx_abi=${ATB_CXX_ABI:-1}\" &&     echo \"source ${CANN_TOOLKIT_ENV_FILE}\" >> /etc/profile &&     echo \"source ${CANN_TOOLKIT_ENV_FILE}\" >> ~/.bashrc &&     echo \"source ${CANN_BISHENG_ENV_FILE}\" >> /etc/profile &&     echo \"source ${CANN_BISHENG_ENV_FILE}\" >> ~/.bashrc &&     echo \"source ${CANN_NNAL_ENV_FILE}\" >> /etc/profile &&     echo \"source ${CANN_NNAL_ENV_FILE}\" >> ~/.bashrc # buildkit",
+      "comment": "buildkit.dockerfile.v0"
+    },
+    {
+      "created": "2026-12-03T13:33:53.435396417Z",
+      "created_by": "ENTRYPOINT [\"/bin/bash\" \"-c\" \"    source /usr/local/Ascend/ascend-toolkit/set_env.sh &&     source /usr/local/Ascend/cann/share/info/ascendnpu-ir/bin/set_env.sh &&     source /usr/local/Ascend/nnal/atb/set_env.sh --cxx_abi=${ATB_CXX_ABI:-1}&&     exec \\\"$@\\\"\" \"--\"]",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-04T14:38:16.471561951Z",
+      "created_by": "WORKDIR /workspace",
+      "comment": "buildkit.dockerfile.v0"
+    },
+    {
+      "created": "2026-12-04T14:38:32.289542617Z",
+      "created_by": "RUN /bin/bash -c apt-get update -y &&     apt-get install -y git vim wget curl protobuf-compiler libprotobuf-dev net-tools gcc g++ cmake numactl libnuma-dev libibverbs-dev libhiredis-dev clang-15 &&     update-alternatives --install /usr/bin/clang clang /usr/bin/clang-15 20 &&     update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-15 20 &&     rm -rf /var/cache/apt/* &&     rm -rf /var/lib/apt/lists/* # buildkit",
+      "comment": "buildkit.dockerfile.v0"
+    },
+    {
+      "created": "2026-12-04T14:38:48.272441408Z",
+      "created_by": "RUN /bin/bash -c python3 -m pip install 'modelscope<1.38' 'ray>=2.47.1,<=2.48.0' 'protobuf>3.20.0' &&     python3 -m pip cache purge # buildkit",
+      "comment": "buildkit.dockerfile.v0"
+    },
+    {
+      "created": "2026-12-04T14:45:10.345498829Z",
+      "created_by": "ARG VLLM_REPO=https://github.com/vllm-project/vllm.git",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-04T14:45:10.345498829Z",
+      "created_by": "ARG VLLM_TAG=v0.34.0",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-04T14:45:10.345498829Z",
+      "created_by": "ARG VLLM_COMMIT=65ada0c40e18d1100deee9c3deb351326a309e82",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-04T14:45:10.345498829Z",
+      "created_by": "ARG PYTORCH_INDEX_URL=https://download.pytorch.org/whl/cpu/",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-04T14:45:10.345498829Z",
+      "created_by": "RUN |4 VLLM_REPO=https://github.com/vllm-project/vllm.git VLLM_TAG=v0.34.0 VLLM_COMMIT=65ada0c40e18d1100deee9c3deb351326a309e82 PYTORCH_INDEX_URL=https://download.pytorch.org/whl/cpu/ /bin/bash -c if [ -n \"$VLLM_COMMIT\" ]; then       git init /vllm-workspace/vllm &&       git -C /vllm-workspace/vllm fetch --depth 1 $VLLM_REPO \"$VLLM_COMMIT\" &&       git -C /vllm-workspace/vllm checkout FETCH_HEAD;     else       git clone --depth 1 -b $VLLM_TAG $VLLM_REPO /vllm-workspace/vllm;     fi &&     VLLM_TARGET_DEVICE=\"empty\" python3 -m pip install -e /vllm-workspace/vllm/[audio] --extra-index-url ${PYTORCH_INDEX_URL} &&     python3 -m pip uninstall -y triton &&     cd /vllm-workspace/vllm &&     export PATH=\"/root/.cargo/bin:$PATH\" &&     export PROTOC_INCLUDE=/usr/include &&     python3 -m pip install -r requirements/build/rust.txt &&     bash tools/build_rust.sh &&     python3 -m pip cache purge # buildkit",
+      "comment": "buildkit.dockerfile.v0"
+    },
+    {
+      "created": "2026-12-04T14:45:10.345498829Z",
+      "created_by": "ARG SOC_VERSION=ascend910b1",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-04T14:45:10.345498829Z",
+      "created_by": "ENV DEBIAN_FRONTEND=noninteractive",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-04T14:45:10.345498829Z",
+      "created_by": "ARG MAX_JOBS",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-04T14:45:10.345498829Z",
+      "created_by": "ARG CARGO_BUILD_JOBS",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-04T14:45:10.345498829Z",
+      "created_by": "ENV SOC_VERSION=ascend910b1 TASK_QUEUE_ENABLE=1 OMP_NUM_THREADS=1",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-04T14:45:15.344246574Z",
+      "created_by": "COPY . /vllm-workspace/vllm-ascend/ # buildkit",
+      "comment": "buildkit.dockerfile.v0"
+    },
+    {
+      "created": "2026-12-04T14:45:15.344246574Z",
+      "created_by": "ARG ASCEND_INDEX_URL=https://repo.huaweicloud.com/ascend/repos/pypi     https://repo.huaweicloud.com/ascend/repos/pypi/nightly",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-04T14:45:15.344246574Z",
+      "created_by": "ARG COMPILE_CUSTOM_KERNELS=1",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-04T15:15:53.280094636Z",
+      "created_by": "RUN |9 VLLM_REPO=https://github.com/vllm-project/vllm.git VLLM_TAG=v0.34.0 VLLM_COMMIT=65ada0c40e18d1100deee9c3deb351326a309e82 PYTORCH_INDEX_URL=https://download.pytorch.org/whl/cpu/ SOC_VERSION=ascend910b1 MAX_JOBS= CARGO_BUILD_JOBS= ASCEND_INDEX_URL=https://repo.huaweicloud.com/ascend/repos/pypi     https://repo.huaweicloud.com/ascend/repos/pypi/nightly COMPILE_CUSTOM_KERNELS=1 /bin/bash -c export PIP_EXTRA_INDEX_URL=\"${ASCEND_INDEX_URL}\" &&     export VLLM_BATCH_INVARIANT=1 &&     source /usr/local/Ascend/ascend-toolkit/set_env.sh &&     source /usr/local/Ascend/nnal/atb/set_env.sh &&     python3 -m pip install -e /vllm-workspace/vllm-ascend/ --extra-index-url ${PYTORCH_INDEX_URL} &&     python3 -m pip cache purge # buildkit",
+      "comment": "buildkit.dockerfile.v0"
+    },
+    {
+      "created": "2026-12-04T15:15:53.280094636Z",
+      "created_by": "ARG FLA_VERSION=26.11.0.dev20261126",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-04T15:15:53.280094636Z",
+      "created_by": "ARG FLASH_ATTN_NPU_VERSION=0.6.0",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-04T15:15:53.280094636Z",
+      "created_by": "ARG MOONCAKE_VERSION=0.3.14.post1",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    },
+    {
+      "created": "2026-12-04T15:35:20.301240705Z",
+      "created_by": "RUN |12 VLLM_REPO=https://github.com/vllm-project/vllm.git VLLM_TAG=v0.34.0 VLLM_COMMIT=65ada0c40e18d1100deee9c3deb351326a309e82 PYTORCH_INDEX_URL=https://download.pytorch.org/whl/cpu/ SOC_VERSION=ascend910b1 MAX_JOBS= CARGO_BUILD_JOBS= ASCEND_INDEX_URL=https://repo.huaweicloud.com/ascend/repos/pypi     https://repo.huaweicloud.com/ascend/repos/pypi/nightly COMPILE_CUSTOM_KERNELS=1 FLA_VERSION=26.11.0.dev20261126 FLASH_ATTN_NPU_VERSION=0.6.0 MOONCAKE_VERSION=0.3.14.post1 /bin/bash -c source /usr/local/Ascend/ascend-toolkit/set_env.sh &&     source /usr/local/Ascend/nnal/atb/set_env.sh &&     source /usr/local/Ascend/cann/set_env.sh &&     export PIP_EXTRA_INDEX_URL=\"${ASCEND_INDEX_URL}\" &&     TORCH_DEVICE_BACKEND_AUTOLOAD=0 mfcli kernel install --soc-version A2 --install-for-all &&     python3 -m pip install \"flash-linear-attention-npu-a2==${FLA_VERSION}\" --force-reinstall --no-deps &&     FLASH_ATTN_BUILD_NPU=910 python3 -m pip install --no-build-isolation \"flash_attn_npu==${FLASH_ATTN_NPU_VERSION}\" &&     python3 -m pip install \"mooncake-transfer-engine-npu===${MOONCAKE_VERSION}\" &&     python3 -m pip cache purge # buildkit",
+      "comment": "buildkit.dockerfile.v0"
+    },
+    {
+      "created": "2026-12-04T15:35:22.306085316Z",
+      "created_by": "RUN |12 VLLM_REPO=https://github.com/vllm-project/vllm.git VLLM_TAG=v0.34.0 VLLM_COMMIT=65ada0c40e18d1100deee9c3deb351326a309e82 PYTORCH_INDEX_URL=https://download.pytorch.org/whl/cpu/ SOC_VERSION=ascend910b1 MAX_JOBS= CARGO_BUILD_JOBS= ASCEND_INDEX_URL=https://repo.huaweicloud.com/ascend/repos/pypi     https://repo.huaweicloud.com/ascend/repos/pypi/nightly COMPILE_CUSTOM_KERNELS=1 FLA_VERSION=26.11.0.dev20261126 FLASH_ATTN_NPU_VERSION=0.6.0 MOONCAKE_VERSION=0.3.14.post1 /bin/bash -c echo 'export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/local/lib' >> ~/.bashrc # buildkit",
+      "comment": "buildkit.dockerfile.v0"
+    },
+    {
+      "created": "2026-12-04T15:35:23.361381352Z",
+      "created_by": "RUN |12 VLLM_REPO=https://github.com/vllm-project/vllm.git VLLM_TAG=v0.34.0 VLLM_COMMIT=65ada0c40e18d1100deee9c3deb351326a309e82 PYTORCH_INDEX_URL=https://download.pytorch.org/whl/cpu/ SOC_VERSION=ascend910b1 MAX_JOBS= CARGO_BUILD_JOBS= ASCEND_INDEX_URL=https://repo.huaweicloud.com/ascend/repos/pypi     https://repo.huaweicloud.com/ascend/repos/pypi/nightly COMPILE_CUSTOM_KERNELS=1 FLA_VERSION=26.11.0.dev20261126 FLASH_ATTN_NPU_VERSION=0.6.0 MOONCAKE_VERSION=0.3.14.post1 /bin/bash -c python3 -B /run/vllm-image-versions/collect.py Dockerfile # buildkit",
+      "comment": "buildkit.dockerfile.v0"
+    },
+    {
+      "created": "2026-12-04T15:35:23.361381352Z",
+      "created_by": "CMD [\"/bin/bash\"]",
+      "comment": "buildkit.dockerfile.v0",
+      "empty_layer": true
+    }
+  ],
+  "os": "linux",
+  "rootfs": {
+    "type": "layers",
+    "diff_ids": [
+      "sha256:244b24abb260690ae90ebdff115f11f95949aba6794a095c369c95b0dffebbea",
+      "sha256:f9e6b8dddf534555a6fa9819e84167a3b60c7933d2fdb59610512e47125a2447",
+      "sha256:cb937ed35ce2b55fc31d777e29b7d966f01c03167064f54b2280447a10a1203c",
+      "sha256:68300cb34fa3d9425632dbbc28729e0964d5046f4a865528a7d480b0666d029e",
+      "sha256:4b24088f32794b3d870d069b5035bcfa41bc35035e222153fb7b50e947cd2d90",
+      "sha256:e13d7ccc505e67eebd929b9f9edcbed0333bfe3fdb18d873b5967a6c3fe421e0",
+      "sha256:2607adf3a638888a08df761aeeff3b21c0636169b1a153a098361f28aa154e20",
+      "sha256:745dde727698bf35d048e00e9fd1155408ff902dd27e37648e98adcdc6c73d92",
+      "sha256:9c64ae79935044afe95a7908b33e3a586842b70b1aa03a52c9cc1ecf32ae1770",
+      "sha256:33a8497707da98923fd68a9ef5cd183a84240f027a1856b62711b2f8a8b3920f",
+      "sha256:60d64c4c3fdc0178656330d16df1276e673475242bcf8a14180a04b032e13653",
+      "sha256:60dd8273879f5faf3489163b619ab0d55d61603eaa000bd68c2db45c99e7e9d2",
+      "sha256:b303599252a4f7f1f5087f6957213c8bfadd96924837d57868679fd1892a7961",
+      "sha256:5b78074c884a5b1d5681a0089ae827ad4c546b08878e34d0d44eb16f8f5672f0",
+      "sha256:02171387295ce9c4fbe7d93b436a4a1df053d9640920bccd700213b674324eb5",
+      "sha256:f3338ca6eff16364b5b537a1ee4c0a2ad6439943c01a6f629ba588bdafc92bde",
+      "sha256:06fe05af9f379f96346eaf1ada621d5561932377b122851557c1c87e3aea67b8"
+    ]
+  }
+}
