@@ -10,6 +10,10 @@ from __future__ import annotations
 from typing import Protocol
 
 import torch
+
+from vllm_ascend.ops.li_metadata_diagnostic import (
+    LI_METADATA_DIAGNOSTIC_ENABLED, run_li_metadata_with_diagnostic,
+)
 from vllm.utils.torch_utils import canonicalize_singleton_dim_strides
 
 from vllm_ascend.models.qwen4_exp.capabilities import use_qsa_hotpath
@@ -44,13 +48,14 @@ def qsa_select_paged_tokens_lightning_v2(
     out: torch.Tensor | None = None,
     *,
     single_token_indexer: bool = False,
+    return_prepared_selection: bool = False,
     main_key: torch.Tensor | None = None,
     main_value: torch.Tensor | None = None,
     main_key_cache: torch.Tensor | None = None,
     main_value_cache: torch.Tensor | None = None,
     main_slot_mapping: torch.Tensor | None = None,
     main_source_row_map: torch.Tensor | None = None,
-) -> torch.Tensor:
+) -> torch.Tensor | tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
     """Select QSA groups with native request-batched LightningIndexerV2.
 
     Preserve the original request batch and page table.
@@ -85,10 +90,8 @@ def qsa_select_paged_tokens_lightning_v2(
         out = torch.empty((rows, output_width), dtype=torch.int32, device=query.device)
     elif out.ndim != 2 or out.shape[0] < rows or out.shape[1] != output_width:
         raise ValueError("QSA selection output does not match the hardware buffer layout")
-    if not hotpath:
-        out.fill_(-1)
     if not rows:
-        return out
+        return (out, None) if return_prepared_selection else out
 
     # Register CANN Torch operators lazily in the executing worker.
     import cann_ops_transformer  # noqa: F401
@@ -128,6 +131,20 @@ def qsa_select_paged_tokens_lightning_v2(
     )
     block_topk = token_topk // compress_ratio
     max_seq_len = getattr(attn_metadata, "max_seq_len", None)
+    if (return_prepared_selection and not hotpath and main_key is None
+            and single_token_indexer and requests == 1 and rows == prepared_rows
+            and compress_ratio == 4 and block_topk == 512):
+        from vllm_ascend.ops.qsa_selection import maybe_native_qsa_selection
+
+        prepared_selection = maybe_native_qsa_selection(
+            query, compressed_key_cache, weights, attn_metadata.block_table,
+            lengths, attn_metadata.logical_positions[:rows],
+            attn_metadata.token_to_req[:rows], max_seq_len, out,
+        )
+        if prepared_selection is not None:
+            return out, prepared_selection
+    if not hotpath:
+        out.fill_(-1)
     if (
         single_token_indexer and requests == 1
         and compress_ratio == 4 and block_topk == 512
@@ -147,10 +164,21 @@ def qsa_select_paged_tokens_lightning_v2(
         # A deferred or trimmed native fallback regenerates its own schedule.
         metadata = getattr(attn_metadata, "qsa_lightning_v2_metadata", None)
         if metadata is None or rows != prepared_rows:
-            metadata = torch.ops.cann_ops_transformer.lightning_indexer_metadata(
-                query.shape[1], 1, _HEAD_DIM, block_topk,
-                batch_size=requests, **common,
-            )
+            if LI_METADATA_DIAGNOSTIC_ENABLED:
+                metadata = run_li_metadata_with_diagnostic(
+                    torch.ops.cann_ops_transformer.lightning_indexer_metadata,
+                    query.shape[1], 1, _HEAD_DIM, block_topk,
+                    diagnostic_site="lightning_indexer:forward_fallback",
+                    diagnostic_metadata=attn_metadata, diagnostic_rows=rows,
+                    diagnostic_requests=requests, diagnostic_source_seq=lengths,
+                    diagnostic_source_cu=attn_metadata.query_start_loc[: requests + 1],
+                    batch_size=requests, **common,
+                )
+            else:
+                metadata = torch.ops.cann_ops_transformer.lightning_indexer_metadata(
+                    query.shape[1], 1, _HEAD_DIM, block_topk,
+                    batch_size=requests, **common,
+                )
         groups, _ = torch.ops.cann_ops_transformer.lightning_indexer(
             query,
             compressed_key_cache,
@@ -182,4 +210,4 @@ def qsa_select_paged_tokens_lightning_v2(
             slot_mapping=main_slot_mapping,
             source_row_map=main_source_row_map,
         )
-    return out
+    return (out, None) if return_prepared_selection else out

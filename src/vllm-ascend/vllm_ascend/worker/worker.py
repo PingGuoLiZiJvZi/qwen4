@@ -54,6 +54,7 @@ from vllm.distributed.parallel_state import get_pp_group, get_tp_group, get_worl
 from vllm.logger import logger
 from vllm.platforms import current_platform
 from vllm.sequence import IntermediateTensors
+from vllm.utils.gc_utils import freeze_gc_heap
 from vllm.utils.mem_constants import GiB_bytes
 from vllm.utils.mem_utils import MemorySnapshot, format_gib, memory_profiling
 from vllm.utils.torch_utils import STR_DTYPE_TO_TORCH_DTYPE
@@ -374,6 +375,7 @@ class NPUWorker(GPUWorker):
         # Resolve the backend before cleanup or KV unregistration so a bad
         # backend configuration leaves the worker state intact.
         backend = self.sleep_mode_backend
+        self._unfreeze_final_worker_gc_heap()
         self.synchronize_device()
         free_bytes_before_sleep = torch.npu.mem_get_info()[0]
         # Level 2 keeps everything the weight update does not rewrite; the
@@ -475,13 +477,33 @@ class NPUWorker(GPUWorker):
 
     def _start_weight_update(self, is_draft: bool = False) -> None:
         self._check_nz_disabled()
+        self._unfreeze_final_worker_gc_heap()
         super()._start_weight_update(is_draft=is_draft)
 
     def finish_weight_update(self) -> None:
         super().finish_weight_update()
         self._refresh_recurrent_gate_biases()
 
+    def _unfreeze_final_worker_gc_heap(self) -> None:
+        """Return an owned static heap to normal GC before teardown or mutation."""
+        if getattr(self, "_final_worker_gc_heap_frozen", False) is True:
+            gc.unfreeze()
+            self._final_worker_gc_heap_frozen = False
+
+    def _freeze_final_worker_gc_heap(self) -> None:
+        """Opt in to the upstream post-warmup static-heap lifecycle."""
+        if getattr(get_ascend_config(), "enable_worker_final_gc_freeze", False) is not True:
+            self._unfreeze_final_worker_gc_heap()
+            return
+        # Graph capture may have removed its temporary freeze. Recollect once
+        # after all warmup, without disabling GC for later runtime allocations.
+        gc.unfreeze()
+        self._final_worker_gc_heap_frozen = False
+        freeze_gc_heap()
+        self._final_worker_gc_heap_frozen = True
+
     def shutdown(self) -> None:
+        self._unfreeze_final_worker_gc_heap()
         model = getattr(getattr(self, "model_runner", None), "model", None)
         close_engram = getattr(model, "close_shared_engram", None)
         engram_error = None
@@ -1036,6 +1058,7 @@ class NPUWorker(GPUWorker):
         return output
 
     def load_model(self) -> None:
+        self._unfreeze_final_worker_gc_heap()
         if self.vllm_config.model_config.enable_sleep_mode:
             allocator = CaMemAllocator.get_instance()
             assert allocator.get_current_usage() == 0, "Sleep mode can only be used for one instance per process."
@@ -1187,6 +1210,7 @@ class NPUWorker(GPUWorker):
         # Reset the seed to ensure that the random state is not affected by
         # the model initialization and profiling.
         set_random_seed(self.model_config.seed)
+        self._freeze_final_worker_gc_heap()
         return CompilationTimes(
             language_model=self.vllm_config.compilation_config.compilation_time,
             # `encoder_compilation_time` was added after v0.19.1 (vLLM #39240); fall
@@ -1478,6 +1502,7 @@ class NPUWorker(GPUWorker):
         return self.model_runner.get_supported_pooling_tasks()
 
     def update_config(self, overrides: dict[str, Any]) -> None:
+        self._unfreeze_final_worker_gc_heap()
         self.model_runner.update_config(overrides)
 
     def _refresh_recurrent_gate_biases(self) -> None:
@@ -1493,6 +1518,7 @@ class NPUWorker(GPUWorker):
         refresh_recurrent_gate_biases(self.model_runner.get_model())
 
     def reload_weights(self, *args, **kwargs) -> None:
+        self._unfreeze_final_worker_gc_heap()
         self.model_runner.reload_weights(*args, **kwargs)
         self._refresh_recurrent_gate_biases()
 

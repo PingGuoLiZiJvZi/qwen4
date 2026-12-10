@@ -174,7 +174,66 @@ def _maybe_all_reduce_tensor_model_parallel_impl(
         # Re-evaluate this inside the runtime op, rather than specializing a
         # tracing-batch reduction flag into the outer graph.
         return states
+    # A single-token block partial can be summed inside the HC combine that
+    # reads it, which removes one launch and one round trip. The decision runs
+    # here, with real tensors, because traced callers would freeze it.
+    from vllm_ascend.distributed.device_communicators.npu_communicator import (
+        maybe_all_reduce_deferred,
+    )
+
+    deferred = maybe_all_reduce_deferred(states)
+    if deferred is not None:
+        return deferred
     return tensor_model_parallel_all_reduce(states)
+
+
+_PREFETCH_STREAM = None
+_PREFETCH_EVENTS: list = []
+
+
+def _prefetch_weight_impl(weight: torch.Tensor, dependency: torch.Tensor, nbytes: int) -> None:
+    """Stage ``weight`` in L2 on a side stream, ordered after ``dependency``.
+
+    Running the prefetch on its own stream keeps the HBM read concurrent with
+    the small kernels that follow the producer matmul instead of serializing
+    the main stream. Graph capture requires every task on the side stream to
+    have a matching wait on the origin stream, so each prefetch records its own
+    event and :func:`_prefetch_join_impl` waits on all of them at the step end.
+    """
+    global _PREFETCH_STREAM
+    import torch_npu
+
+    if _PREFETCH_STREAM is None:
+        _PREFETCH_STREAM = torch.npu.Stream()
+    ready = torch.npu.current_stream().record_event()
+    _PREFETCH_STREAM.wait_event(ready)
+    done = torch.npu.Event()
+    with torch.npu.stream(_PREFETCH_STREAM):
+        torch_npu.npu_prefetch(weight, dependency, int(nbytes))
+        done.record()
+    _PREFETCH_EVENTS.append(done)
+
+
+def _prefetch_join_impl() -> None:
+    """Rejoin the prefetch stream at the end of the step (capture requirement)."""
+    main = torch.npu.current_stream()
+    for event in _PREFETCH_EVENTS:
+        main.wait_event(event)
+    _PREFETCH_EVENTS.clear()
+
+
+def _peer_block_all_reduce_impl(states: torch.Tensor) -> torch.Tensor:
+    """TP SUM that may hand a single-token block partial to the fused reader."""
+    from vllm.distributed import get_tp_group
+
+    from vllm_ascend.distributed.device_communicators.npu_communicator import (
+        maybe_all_reduce_deferred,
+    )
+
+    deferred = maybe_all_reduce_deferred(states)
+    if deferred is not None:
+        return deferred
+    return get_tp_group().all_reduce(states)
 
 
 def _maybe_all_reduce_shared_expert_impl(
@@ -275,6 +334,30 @@ direct_register_custom_op(
     op_name="maybe_all_reduce_tensor_model_parallel",
     op_func=_maybe_all_reduce_tensor_model_parallel_impl,
     fake_impl=lambda states, layer_name: states,
+    mutates_args=[],
+    dispatch_key="PrivateUse1",
+)
+
+direct_register_custom_op(
+    op_name="qwen4_exp_peer_block_all_reduce",
+    op_func=_peer_block_all_reduce_impl,
+    fake_impl=lambda states: states,
+    mutates_args=[],
+    dispatch_key="PrivateUse1",
+)
+
+direct_register_custom_op(
+    op_name="qwen4_exp_prefetch_weight",
+    op_func=_prefetch_weight_impl,
+    fake_impl=lambda weight, dependency, nbytes: None,
+    mutates_args=[],
+    dispatch_key="PrivateUse1",
+)
+
+direct_register_custom_op(
+    op_name="qwen4_exp_prefetch_join",
+    op_func=_prefetch_join_impl,
+    fake_impl=lambda: None,
     mutates_args=[],
     dispatch_key="PrivateUse1",
 )

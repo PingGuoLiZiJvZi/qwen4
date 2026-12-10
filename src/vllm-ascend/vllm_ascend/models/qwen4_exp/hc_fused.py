@@ -16,8 +16,11 @@ from vllm.model_executor.utils import refill_derived
 from vllm.utils.torch_utils import direct_register_custom_op
 from vllm.models.qwen4_exp.amd.hyperconnection import GatedResidual
 
+from vllm_ascend.ascend_config import get_ascend_config
 from vllm_ascend.compilation.updatable_graph import _ACTIVE_GRAPH
 from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_hardware_profile
+from vllm_ascend.distributed.device_communicators import peer_pending
+from vllm_ascend.ops.weight_prefetch import prefetch_weight
 from vllm_ascend.ops.triton.qwen4_exp.hc import (
     _grouped_gemma_rmsnorm,
     _hc_combine_final_norm,
@@ -29,6 +32,7 @@ from vllm_ascend.ops.triton.qwen4_exp.hc import (
     grouped_gemma_rmsnorm,
     hc_gate_mix,
     hc_silu,
+    warm_peer_combine,
 )
 from vllm_ascend.utils import ACL_FORMAT_FRACTAL_NZ
 
@@ -50,6 +54,8 @@ def _in_aclgraph_capture_or_warmup() -> bool:
 
 
 _HC_DECOMPOSED_MAX_ROWS = 256
+# A/B switch: decode HC projections with their ND copies instead of NZ.
+_DECODE_HC_ND = False
 
 
 def _hc_decomposed_scope_active() -> bool:
@@ -74,13 +80,21 @@ def _textgr_decomposed_mix(
     """Run TextGR's projections and gates on an already-normalized input."""
     direct_npu = normalized.device.type == "npu" and not torch.compiler.is_compiling()
     down_output = F.linear(normalized, down)
+    if normalized.shape[0] == 1:
+        # Stage the gate/up weight while the activation and gate mix run.
+        prefetch_weight(up, down_output)
     injection = None
     if use_combine and fuse_down_activation:
         activated, injection = _hc_down_silu_inject(down_output, lowrank, hc_count)
     else:
         silu_fn = _hc_silu if direct_npu else hc_silu
         activated = silu_fn(down_output[:, :lowrank], hc_count)
-    gate = F.linear(activated, up)
+    # Only the opted-in fixed HC up cache has logical [K,N] orientation.
+    # Tensor shape carries the layout through the existing opaque ABI.
+    if up.shape == (256, 8192) and lowrank == 256 and normalized.shape[1] == 8192:
+        gate = torch.mm(activated, up)
+    else:
+        gate = F.linear(activated, up)
     mix_fn = _hc_gate_mix if direct_npu else hc_gate_mix
     mixed = mix_fn(normalized, gate, hc_count)
     if use_combine and not fuse_down_activation:
@@ -170,11 +184,16 @@ def _textgr_combine_mix_runtime(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Fuse decode residual writeback and norm after symbolic shape dispatch."""
     if hidden_states.shape[0] == 1:
+        down_w, up_w = (down_nd, up_nd) if _DECODE_HC_ND else (down_nz, up_nz)
+        # Stage the down-projection weight during the combine and peer wait.
+        prefetch_weight(down_w, block_output)
+        # A deferred TP partial is reduced inside the combine kernel.
         combined, normalized = _hc_combine_final_norm(
-            hidden_states, block_output, previous_injection, gamma, eps, hc_count
+            hidden_states, block_output, previous_injection, gamma, eps, hc_count,
+            peer_pair=peer_pending.take_pending(block_output),
         )
         mixed, injection = _textgr_decomposed_mix(
-            normalized, down_nz, up_nz, lowrank, hc_count, use_combine,
+            normalized, down_w, up_w, lowrank, hc_count, use_combine,
             fuse_down_activation=use_combine,
         )
         if injection is None:
@@ -228,6 +247,10 @@ class AscendTextGatedResidual(GatedResidual):
         # skips redundant buffer backups while refill_derived preserves its
         # ACLGraph address across weight reloads.
         self._textgr_gamma = None
+        # Fixed for this owner's load/reload/capture lifetime, never a hot flag.
+        self._textgr_up_transpose_enabled = (
+            getattr(get_ascend_config(), "enable_hc_up_transposed_nz", False) is True
+        )
         # Must be set before Linear post-load processing; the vendor ABI
         # consumes ND weights, not linear-layer NZ storage.
         if self._textgr_enabled:
@@ -242,7 +265,8 @@ class AscendTextGatedResidual(GatedResidual):
 
     def prepare_textgr_weights(self) -> None:
         """Prepare immutable inference views after normal checkpoint loading."""
-        self._textgr_nz_down = self._textgr_nz_up = None
+        # Retain prepared NZ storage until a successful reload can refill it.
+        # Clearing here would invalidate already captured weight addresses.
         if not getattr(self, "_textgr_enabled", True):
             return
 
@@ -279,11 +303,17 @@ class AscendTextGatedResidual(GatedResidual):
             return self.input_mix_weight_down_block_inject.weight.detach()
         return self.input_mix_weight_down.weight.detach()
 
+    def _textgr_nz_unavailable(self, reason: str) -> bool:
+        # Initial unsupported models keep the stock path. Once prepared, a
+        # failed/incompatible reload must not silently run a stale graph cache.
+        if self._textgr_nz_down is not None or self._textgr_nz_up is not None:
+            raise RuntimeError(f"TextGR NZ reload cannot preserve its captured cache: {reason}")
+        return False
+
     def prepare_textgr_nz_weights(self) -> bool:
-        """Build an immutable BF16 NZ pair for the A3 decomposed backend."""
-        self._textgr_nz_down = self._textgr_nz_up = None
+        """Prepare/refill the one NZ cache pair; preserve ND checkpoint weights."""
         if not self._textgr_enabled or self._textgr_up is None:
-            return False
+            return self._textgr_nz_unavailable("stock TextGR or ND weights unavailable")
         down, up = self._merged_textgr_down(), self._textgr_up
         if any(
             weight.dtype != torch.bfloat16
@@ -292,18 +322,37 @@ class AscendTextGatedResidual(GatedResidual):
             or any(dim == 0 or dim % 16 for dim in weight.shape)
             for weight in (down, up)
         ) or not get_current_hardware_profile().supports(HardwareCapability.QWEN4EXP_TEXTGR_DECOMPOSED_NZ):
-            return False
+            return self._textgr_nz_unavailable("unsupported dtype/device/shape or hardware")
         import torch_npu
 
+        transpose_up = (
+            getattr(self, "_textgr_up_transpose_enabled", False) is True
+            and up.shape == (8192, 256)
+            and self.hc_count == 4 and self.config.hc_lowrank == 256
+            and torch.npu.get_device_name(up.device).startswith("Ascend910B4")
+        )
         try:
             nz_down = torch_npu.npu_format_cast(down.contiguous(), ACL_FORMAT_FRACTAL_NZ)
-            nz_up = torch_npu.npu_format_cast(up, ACL_FORMAT_FRACTAL_NZ)
+            # Exactly one persistent up-NZ cache. The ND Parameter is untouched
+            # and remains the stock prefill/checkpoint owner.
+            up_source = up.t().contiguous() if transpose_up else up
+            nz_up = torch_npu.npu_format_cast(up_source, ACL_FORMAT_FRACTAL_NZ)
         except RuntimeError as exc:
             logger.warning_once("TextGR NZ weight preparation failed, retaining the stock path: %s", exc)
-            return False
+            return self._textgr_nz_unavailable(str(exc))
         if any(torch_npu.get_npu_format(weight) != ACL_FORMAT_FRACTAL_NZ for weight in (nz_down, nz_up)):
-            return False
-        self._textgr_nz_down, self._textgr_nz_up = nz_down, nz_up
+            return self._textgr_nz_unavailable("NZ format cast did not produce NZ")
+        # Compare both before either refill: the mode and model signature must
+        # stay fixed while captured graphs refer to these addresses.
+        for name, new in (("_textgr_nz_down", nz_down), ("_textgr_nz_up", nz_up)):
+            old = getattr(self, name, None)
+            if old is not None and (
+                (old.shape, old.dtype, old.device) != (new.shape, new.dtype, new.device)
+                or torch_npu.get_npu_format(old) != ACL_FORMAT_FRACTAL_NZ
+            ):
+                raise RuntimeError(f"TextGR NZ reload changed {name}'s signature; graph recapture is required")
+        refill_derived(self, "_textgr_nz_down", nz_down)
+        refill_derived(self, "_textgr_nz_up", nz_up)
         return True
 
     def _can_mix_textgr_nz(self, hidden_states: torch.Tensor) -> bool:
@@ -446,6 +495,7 @@ class AscendTextGatedResidual(GatedResidual):
 def prepare_model_textgr_weights(model: torch.nn.Module) -> None:
     nz_bytes = 0
     nz_modules = 0
+    warm_combine = None
     for module in model.modules():
         if isinstance(module, AscendTextGatedResidual):
             module.prepare_textgr_weights()
@@ -454,5 +504,10 @@ def prepare_model_textgr_weights(model: torch.nn.Module) -> None:
                 nz_bytes += sum(
                     weight.untyped_storage().nbytes() for weight in (module._textgr_nz_down, module._textgr_nz_up)
                 )
+            if warm_combine is None:
+                warm_combine = module
+    if warm_combine is not None and get_ascend_config().enable_peer_all_reduce:
+        # Compile the fused peer-reader combine variants outside graph capture.
+        warm_peer_combine(warm_combine.hyper_hidden_size, warm_combine.hc_count, warm_combine.config.rms_norm_eps)
     if nz_modules:
         logger.info("Prepared TextGR FRACTAL_NZ copies for %d modules (%d bytes)", nz_modules, nz_bytes)

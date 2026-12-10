@@ -49,9 +49,22 @@ from vllm.utils.torch_utils import direct_register_custom_op
 
 from vllm_ascend.ascend_config import get_ascend_config
 from vllm_ascend.device.hardware_profile import HardwareCapability, WeightLayoutPolicy, get_current_hardware_profile
+from vllm_ascend.ops.direct_dense_gemv import get_direct_dense_gemv, supports_direct_dense_gemv
+from vllm_ascend.ops.single_token_balanced_dense_gemv import (
+    get_single_token_balanced_dense_gemv,
+    supports_single_token_balanced_dense_gemv,
+)
 from vllm_ascend.ops.linear_op import get_parallel_op, get_replicated_op
 from vllm_ascend.utils import ACL_FORMAT_FRACTAL_NZ, is_internal_npu_format, maybe_trans_nz, vllm_version_is
 from vllm_ascend.weight_switch import WeightSwitchGatherSpec, WeightSwitchMixin
+
+
+def _optional_dense_config():
+    # Standalone linear operators and weight-loader tests need no model config.
+    try:
+        return get_ascend_config()
+    except RuntimeError:
+        return None
 
 
 def unquantized_gemm(
@@ -59,6 +72,18 @@ def unquantized_gemm(
     weight: torch.Tensor,
     bias: torch.Tensor | None = None,
 ) -> torch.Tensor:
+    config = _optional_dense_config()
+    if (
+        getattr(config, "enable_single_token_balanced_dense_gemv", False) is True
+        and supports_single_token_balanced_dense_gemv(x, weight, bias)
+    ):
+        engine = get_single_token_balanced_dense_gemv(x.device)
+        if engine.supported_device:
+            return engine.project(x, weight)
+    if getattr(config, "enable_single_token_dense_gemv", False) is True and supports_direct_dense_gemv(x, weight, bias):
+        engine = get_direct_dense_gemv(x.device)
+        if engine.supported_device:
+            return engine.project(x, weight)
     return torch.nn.functional.linear(x, weight, bias)
 
 
@@ -154,7 +179,25 @@ class AscendUnquantizedLinearMethod(WeightSwitchMixin, UnquantizedLinearMethod):
             # matrix has n=1 or k=1. Keep scalar gates such as Qwen MoE's
             # shared_expert_gate in ND format, leaving non-310P policy intact.
             if not keep_nd_weight:
-                shapes = getattr(get_ascend_config(), "bf16_dense_nz_shapes", [])
+                config = _optional_dense_config()
+                shapes = list(getattr(config, "bf16_dense_nz_shapes", []))
+                native_dense_shape = (2048, 6144)
+                if (
+                    getattr(config, "enable_single_token_balanced_dense_gemv", False) is True
+                    and layer.weight.data.dtype == torch.bfloat16
+                    and layer.weight.data.ndim == 2
+                    and tuple(reversed(layer.weight.data.shape)) == native_dense_shape
+                    and get_single_token_balanced_dense_gemv(layer.weight.device).supported_device
+                ):
+                    shapes.append(native_dense_shape)
+                if (
+                    getattr(config, "enable_single_token_dense_gemv", False) is True
+                    and layer.weight.data.dtype == torch.bfloat16
+                    and layer.weight.data.ndim == 2
+                    and tuple(reversed(layer.weight.data.shape)) == native_dense_shape
+                    and get_direct_dense_gemv(layer.weight.device).supported_device
+                ):
+                    shapes.append(native_dense_shape)
                 if (
                     _eligible_bf16_dense_nz(layer.weight.data, shapes)
                     and torch.npu.get_device_name().startswith("Ascend910B")

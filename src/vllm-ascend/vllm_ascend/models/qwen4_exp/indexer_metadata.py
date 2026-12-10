@@ -9,6 +9,16 @@ from vllm.models.qwen4_exp.common.qsa_indexer import (
 
 
 class AscendQSAIndexerMetadataBuilder(QSAIndexerMetadataBuilder):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        from vllm_ascend.ascend_config import get_ascend_config
+
+        self._native_single_qsa_metadata = None
+        if get_ascend_config().enable_native_single_token_qsa_metadata:
+            from vllm_ascend.ops.native_single_qsa_metadata import get_native_single_qsa_metadata
+
+            self._native_single_qsa_metadata = get_native_single_qsa_metadata(self.token_to_req_buffer.device)
+
     def build(self, common_prefix_len, common_attn_metadata, fast_build=False):
         m = common_attn_metadata
         if not (
@@ -28,15 +38,19 @@ class AscendQSAIndexerMetadataBuilder(QSAIndexerMetadataBuilder):
         # tensors are needed to establish a uniform query length of one.
         build_k_work = not self.is_circular_buffer and self.compress_ratio != 1
         k_work = self.k_work_metadata_buffer[:1] if build_k_work else self.k_work_metadata_buffer
-        token_to_req, positions, visible_blocks, slots = build_qsa_metadata(
-            m, self.token_to_req_buffer, self.logical_positions_buffer,
-            self.visible_blocks_buffer, self.slot_mapping_buffer,
-            storage_block_size=self.storage_block_size,
-            compress_ratio=self.compress_ratio,
-            circular_buffer_size=self.kv_cache_spec.block_size if self.is_circular_buffer else 0,
-            k_work_metadata_buffer=k_work if build_k_work else None,
-            request_capacity=self.request_capacity if build_k_work else None,
-        )
+        engine = getattr(self, "_native_single_qsa_metadata", None)
+        prepared = engine.try_build(m, self, k_work) if engine is not None else None
+        if prepared is None:
+            prepared = build_qsa_metadata(
+                m, self.token_to_req_buffer, self.logical_positions_buffer,
+                self.visible_blocks_buffer, self.slot_mapping_buffer,
+                storage_block_size=self.storage_block_size,
+                compress_ratio=self.compress_ratio,
+                circular_buffer_size=self.kv_cache_spec.block_size if self.is_circular_buffer else 0,
+                k_work_metadata_buffer=k_work if build_k_work else None,
+                request_capacity=self.request_capacity if build_k_work else None,
+            )
+        token_to_req, positions, visible_blocks, slots = prepared
         return QSAIndexerMetadata(
             block_table=m.block_table_tensor, slot_mapping=slots, seq_lens=m.seq_lens,
             query_start_loc=m.query_start_loc, token_to_req=token_to_req,

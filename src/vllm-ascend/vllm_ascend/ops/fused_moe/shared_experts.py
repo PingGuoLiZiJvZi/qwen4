@@ -148,6 +148,7 @@ class AscendSharedExperts:
 
     _megamoe_shared_weights_disposed: bool = False
     _a8_int_fused_activation_supported: bool | None = None
+    joint_single_token_moe: bool = False
 
     def __init__(
         self,
@@ -807,6 +808,60 @@ class AscendSharedExperts:
             " Integrated and split-path results are consistent."
         )
 
+    def prepare_joint_single_token_weights(self) -> None:
+        """Select ND on these two shared linears before weight loading only."""
+        config = get_ascend_config()
+        if getattr(config, "enable_joint_single_token_moe", False) is not True:
+            return
+        from vllm_ascend.ops.linear import AscendUnquantizedLinearMethod
+
+        gate_up, down = self.layer.gate_up_proj, self.layer.down_proj
+        gate = getattr(self.layer, "expert_gate", None)
+        eligible = (
+            torch.npu.get_device_name().startswith("Ascend910B")
+            and getattr(config, "enable_single_token_moe", False) is True
+            and getattr(config, "enable_contiguous_k_moe", False) is True
+            and getattr(config, "enable_cube_moe", False) is True
+            and self.quant_type == QuantType.NONE
+            and not self.multistream_overlap
+            and self.fuse_shared_gate
+            and self.parallel_mode() is SharedExpertParallelMode.TENSOR_PARALLEL
+            and self.moe_config.tp_group.world_size == 2
+            and self.moe_config.dp_group.world_size == 1
+            and self.moe_config.ep_size == 1
+            and self.moe_config.pcp_size == 1
+            and not self.moe_config.is_sequence_parallel
+            and get_current_vllm_config().lora_config is None
+            and not get_current_vllm_config().parallel_config.enable_eplb
+            and type(self.layer.act_fn) in (SiluAndMul, AscendSiluAndMul)
+            and gate is not None
+            and all(
+                type(getattr(linear, "quant_method", None)) is AscendUnquantizedLinearMethod
+                and getattr(linear, "bias", None) is None
+                and not getattr(linear, "precast_fp32_weight", False)
+                and isinstance(getattr(linear, "weight", None), torch.Tensor)
+                and linear.weight.dtype == torch.bfloat16
+                for linear in (gate_up, down, gate)
+            )
+            and gate_up.weight.shape == (512, 2048)
+            and down.weight.shape == (2048, 256)
+            and gate.weight.shape == (1, 2048)
+        )
+        logger.info_once(
+            "Joint single-token shared eligibility=%s; gate/up=%s, down=%s, activation=%s, TP=%s, shapes=%s/%s.",
+            eligible, type(getattr(gate_up, "quant_method", None)).__name__,
+            type(getattr(down, "quant_method", None)).__name__, type(self.layer.act_fn).__name__,
+            self.moe_config.tp_group.world_size,
+            str(getattr(getattr(gate_up, "weight", None), "shape", None)),
+            str(getattr(getattr(down, "weight", None), "shape", None)),
+        )
+        if not eligible:
+            return
+        gate_up.skip_weight_nz_conversion = True
+        down.skip_weight_nz_conversion = True
+        self.joint_single_token_moe = True
+        logger.info_once("Preparing these BF16 TP-sharded shared linears in ND for joint single-token MoE.")
+
     def part1(
         self,
         hidden_states: LinearInput,
@@ -827,6 +882,39 @@ class AscendSharedExperts:
         return self._apply_output_gate(
             hidden_states, shared_out, **({"routed_output": routed_output} if routed_output is not None else {})
         )
+
+    def supports_joint_tail(self, hidden_states, projected, probabilities, engine) -> bool:
+        """Runtime metadata only; the routed owner proves identity finalization."""
+        from vllm_ascend.ops.linear import AscendUnquantizedLinearMethod
+        gate = getattr(self.layer, "expert_gate", None)
+        weight = getattr(gate, "weight", None)
+        return (
+            self.joint_single_token_moe is True and self.fuse_shared_gate is True
+            and not self.multistream_overlap and self.lora_context is None
+            and self.parallel_mode() is SharedExpertParallelMode.TENSOR_PARALLEL
+            and self.moe_config.tp_group.world_size == 2
+            and self.moe_config.dp_group.world_size == 1
+            and self.moe_config.ep_size == self.moe_config.pcp_size == 1
+            and self.moe_config.is_sequence_parallel is False
+            and type(getattr(gate, "quant_method", None)) is AscendUnquantizedLinearMethod
+            and getattr(gate, "bias", None) is None
+            and not getattr(gate, "precast_fp32_weight", False)
+            and weight is not None
+            and engine.supports(hidden_states, weight, projected, probabilities)
+        )
+
+    def consume_joint_tail(self, hidden_states, payload):
+        """Consume this call's payload; do not retain it on any owner/engine."""
+        if (hidden_states.shape == payload.source.shape
+                and hidden_states.data_ptr() == payload.source.data_ptr()
+                and self.supports_joint_tail(hidden_states, payload.projected, payload.probabilities, payload.engine)):
+            logger.info_once("Using native joint MoE tail with explicit BF16 gate/sigmoid boundaries before original TP SUM.")
+            return payload.engine.run(hidden_states, self.layer.expert_gate.weight,
+                                      payload.projected, payload.probabilities)
+        # All arithmetic fallback remains exactly the existing two-tail path.
+        from vllm_ascend.ops.triton.single_token_moe import single_token_moe_combine
+        routed = single_token_moe_combine(payload.projected[:8], payload.probabilities)
+        return self._apply_output_gate(hidden_states, payload.projected[8:9], routed_output=(routed, None))
 
     def _apply_output_gate(
         self, hidden_states: torch.Tensor, shared_out: torch.Tensor, routed_output: PendingRoutedOutput | None = None

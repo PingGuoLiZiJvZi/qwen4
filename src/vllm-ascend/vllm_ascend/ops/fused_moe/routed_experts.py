@@ -70,6 +70,8 @@ class AscendUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod):
     _small_batch_gmm_enabled: bool = False
     _single_token_moe_enabled: bool = False
     _cube_moe_engine = None
+    _joint_moe_engine = None
+    _joint_tail_engine = None
 
     def __init__(self, moe: FusedMoEConfig = None):
         super().__init__(moe=moe)
@@ -113,6 +115,7 @@ class AscendUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod):
 
         # Keep expert-aware loaders attached for later online weight updates.
         config = get_ascend_config()
+        self._joint_tail_engine = None
         enable_fused_mc2 = config.enable_fused_mc2
         self._small_batch_gmm_enabled = getattr(config, "enable_small_batch_gmm", False) is True
         self._single_token_moe_enabled = getattr(config, "enable_single_token_moe", False) is True
@@ -121,6 +124,20 @@ class AscendUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod):
                 from vllm_ascend.ops.direct_expert_gemv import get_direct_expert_gemv
 
                 self._cube_moe_engine = get_direct_expert_gemv(layer.w13_weight.device)
+                if getattr(config, "enable_joint_single_token_moe", False) is True and getattr(
+                    layer, "_ascend_joint_single_token_moe_eligible", False
+                ) is True:
+                    from vllm_ascend.ops.joint_expert_gemv import get_joint_expert_gemv
+
+                    self._joint_moe_engine = get_joint_expert_gemv(
+                        layer.w13_weight.device,
+                        enable_native_down=config.enable_single_token_moe_down_gemv,
+                        enable_native_gate=config.enable_single_token_moe_gate_gemv,
+                    )
+                    if (getattr(config, "enable_native_single_token_moe_tail_fusion", False) is True
+                            and torch.npu.get_device_name(layer.w13_weight.device).startswith("Ascend910B4")):
+                        from vllm_ascend.ops.native_moe_tail import get_native_moe_tail
+                        self._joint_tail_engine = get_native_moe_tail(layer.w13_weight.device)
                 logger.info_once("Using native Cube GEMV for contiguous-K single-token BF16 MoE.")
             logger.info_once("Using contiguous-K BF16 MoE weight views while retaining original weight storage.")
             return
@@ -214,7 +231,10 @@ class AscendUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod):
 
         moe_comm_method = _EXTRA_CTX.moe_comm_method
         if self._single_token_moe_enabled:
-            direct_result = self._try_single_token_moe(layer, x, topk_weights, topk_ids, activation, moe_comm_method)
+            direct_result = self._try_single_token_moe(
+                layer, x, topk_weights, topk_ids, activation, moe_comm_method,
+                shared_experts=shared_experts, shared_input=shared_experts_input,
+            )
             if direct_result is not None:
                 return direct_result
         return moe_comm_method.fused_experts(
@@ -238,6 +258,7 @@ class AscendUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod):
     def _try_single_token_moe(
         self, layer, x: torch.Tensor, topk_weights: torch.Tensor,
         topk_ids: torch.Tensor, activation, moe_comm_method,
+        *, shared_experts=None, shared_input: torch.Tensor | None = None,
     ) -> FusedExpertsResult | None:
         # Prepare/finalize (including the TP reduction) stay with the comm
         # method. Only local single-token dispatch/MLP/combine are replaced.
@@ -270,6 +291,46 @@ class AscendUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod):
 
         if not supports_single_token_moe(x, w1, w2, topk_ids, topk_weights):
             return None
+        joint_engine = self._joint_moe_engine
+        if (
+            joint_engine is not None
+            and shared_experts is not None
+            and shared_experts.joint_single_token_moe is True
+            and not shared_experts.multistream_overlap
+            and shared_experts.lora_context is None
+            and shared_input is not None
+            and shared_input.shape == x.shape
+            and shared_input.data_ptr() == x.data_ptr()
+        ):
+            from vllm_ascend.ops.joint_expert_gemv import supports_joint_single_token_moe
+
+            shared_gate = shared_experts.layer.gate_up_proj.weight
+            shared_down = shared_experts.layer.down_proj.weight
+            if supports_joint_single_token_moe(x, w1, w2, shared_gate, shared_down, topk_ids, topk_weights):
+                logger.info_once("Using joint BF16 single-token MoE: 18 gate tasks, 72 down tasks; shared input aliases routed input.")
+                tail_engine = self._joint_tail_engine
+                # Only the exact AllGather finalizer is identity in this topology.
+                # The outer runner supplies joint shared input only for scale=1,
+                # no output transform and its existing local gate/add policy.
+                if (tail_engine is not None and layer.return_with_event is True
+                        and type(moe_comm_method) is AllGatherCommImpl
+                        and type(moe_comm_method.prepare_finalize) is PrepareAndFinalizeWithAllGather
+                        and layer.moe_config.dp_size == 1 and layer.moe_config.pcp_size == 1
+                        and layer.moe_config.ep_size == 1 and layer.moe_config.tp_size == 2
+                        and layer.moe_config.is_sequence_parallel is False):
+                    projected = joint_engine.mlp_projected(x, w1, w2, shared_gate, shared_down, topk_ids)
+                    if shared_experts.supports_joint_tail(x, projected, topk_weights, tail_engine):
+                        from vllm_ascend.ops.fused_moe.dataclass.joint_tail import JointMoETailPayload
+                        return FusedExpertsResult(
+                            routed_out=None,
+                            joint_tail_payload=JointMoETailPayload(x, projected, topk_weights, tail_engine),
+                        )
+                    # Unsupported metadata retains the old probability/BF16
+                    # combine and old gate-tail behavior, never silent new math.
+                    routed = single_token_moe_combine(projected[:8], topk_weights)
+                    return FusedExpertsResult(routed_out=routed, joint_shared_out=projected[8:9])
+                routed, shared = joint_engine.mlp_parts(x, w1, w2, shared_gate, shared_down, topk_ids, topk_weights)
+                return FusedExpertsResult(routed_out=routed, joint_shared_out=shared)
         before_dispatch_evt = maybe_record_event()
         cube_engine = getattr(self, "_cube_moe_engine", None)
         activation_output = (single_token_moe_gate_up(x, w1, topk_ids) if cube_engine is None
@@ -689,6 +750,8 @@ class AscendRoutedExperts(RoutedExperts):  # type: ignore[no-redef]
         hidden_states: torch.Tensor,
         router_logits: torch.Tensor,
         input_ids: torch.Tensor | None = None,
+        joint_shared_experts=None,
+        joint_shared_input: torch.Tensor | None = None,
     ):
         forward_context = get_forward_context()
         # When static kernels are enabled, the forward pass runs twice
@@ -749,8 +812,8 @@ class AscendRoutedExperts(RoutedExperts):  # type: ignore[no-redef]
                 x=hidden_states,
                 topk_weights=topk_weights,
                 topk_ids=topk_ids,
-                shared_experts=None,
-                shared_experts_input=None,
+                shared_experts=joint_shared_experts,
+                shared_experts_input=joint_shared_input if joint_shared_experts is not None else None,
             )
         finally:
             self.ascend_pertoken_scale = None
@@ -777,11 +840,17 @@ class AscendRoutedExperts(RoutedExperts):  # type: ignore[no-redef]
             )
 
         assert _EXTRA_CTX.moe_comm_method is not None
-        routed_out = _EXTRA_CTX.moe_comm_method.finalize(
-            hidden_states=fused_experts_results.routed_out,
-            reduce_results=isinstance(_EXTRA_CTX.moe_comm_method, AllGatherCommImpl),
-            padded_hidden_states_shape=padded_hidden_states_shape,
-        )
+        pending_tail = getattr(fused_experts_results, "joint_tail_payload", None)
+        if pending_tail is None:
+            routed_out = _EXTRA_CTX.moe_comm_method.finalize(
+                hidden_states=fused_experts_results.routed_out,
+                reduce_results=isinstance(_EXTRA_CTX.moe_comm_method, AllGatherCommImpl),
+                padded_hidden_states_shape=padded_hidden_states_shape,
+            )
+        else:
+            # Producer proved that this exact finalizer performs no operation.
+            # Preserve final TP ownership at the runner after shared gating.
+            routed_out = None
 
         # Clear per-forward LoRA state from long-lived singletons.
         if lora_context is not None:
@@ -792,6 +861,8 @@ class AscendRoutedExperts(RoutedExperts):  # type: ignore[no-redef]
                 routed_dispatch_start=fused_experts_results.before_dispatch_evt,
                 shared_activation_overlap_start=fused_experts_results.shared_activation_overlap_start_evt,
                 routed_combine_start=fused_experts_results.before_combine_evt,
+                joint_shared_out=getattr(fused_experts_results, "joint_shared_out", None),
+                joint_tail_payload=pending_tail,
             )
 
         # The vLLM FusedMoE forward_impl does not return events.

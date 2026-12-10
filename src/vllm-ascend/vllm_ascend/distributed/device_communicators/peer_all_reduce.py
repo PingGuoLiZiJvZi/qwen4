@@ -20,6 +20,7 @@ import threading
 import torch
 import torch.distributed as dist
 
+from vllm_ascend.distributed.device_communicators import peer_pending
 from vllm_ascend.ops.triton.peer_all_reduce import publish_peer_input, sum_peer_inputs
 
 _KEY_BYTES = 65
@@ -141,8 +142,14 @@ class PeerAllReduce:
         self._drain_pending = False
         self._local_address = self.local.value
         self._remote_address = self.remote.value
+        peer_pending.set_materializer(self._materialize_pair)
         with _INSTANCES_LOCK:
             _INSTANCES.append(self)
+
+    @staticmethod
+    def _materialize_pair(local_address: int, remote_address: int, output: torch.Tensor) -> None:
+        """Reduce a claimed peer partial into its own buffer (fallback path)."""
+        sum_peer_inputs(local_address, remote_address, output)
 
     def _create_notifies(self, count: int):
         notifies = []
@@ -186,12 +193,44 @@ class PeerAllReduce:
     def all_reduce(self, tensor: torch.Tensor) -> torch.Tensor:
         output = torch.empty_like(tensor)
         if _in_graph_capture():
-            self._reduced_in_graph(tensor, output)
+            local_address, remote_address = self._published_in_graph(tensor)
         else:
-            self._reduce_eager(tensor, output)
+            local_address, remote_address = self._published_eager(tensor)
+        sum_peer_inputs(local_address, remote_address, output)
+        if not _in_graph_capture():
+            self._read_done_eager()
         return output
 
-    def _reduced_in_graph(self, tensor: torch.Tensor, output: torch.Tensor) -> None:
+    def reduce_deferred(self, tensor: torch.Tensor) -> torch.Tensor:
+        """Publish a single-token TP partial for the fused reader that follows.
+
+        Only call sites whose next kernel is the fused HC reader may defer: the
+        returned tensor still holds the local partial, and the reader adds the
+        peer copy in its own load path. Callers must fall back to
+        :meth:`all_reduce` for every other shape or layout.
+        """
+        if _in_graph_capture():
+            local_address, remote_address = self._published_in_graph(tensor)
+        else:
+            local_address, remote_address = self._published_eager(tensor)
+        previous = peer_pending.register_pending(tensor, local_address, remote_address)
+        if previous is not None:
+            raise RuntimeError("peer partial was not consumed by its fused reader")
+        return tensor
+
+    def can_defer(self, tensor: torch.Tensor) -> bool:
+        """Whether ``tensor`` is a single-token block partial this rank defers."""
+        width = peer_pending.block_width()
+        return (
+            _in_graph_capture()
+            and width > 0
+            and tensor.ndim == 2
+            and tensor.shape[0] == 1
+            and tensor.shape[1] == width
+            and self.supports(tensor)
+        )
+
+    def _published_in_graph(self, tensor: torch.Tensor) -> tuple[int, int]:
         slot = self._graph_slot
         self._graph_slot = (slot + 1) % _GRAPH_SLOTS
         stream = self._stream()
@@ -212,9 +251,9 @@ class PeerAllReduce:
         self._check(
             self.lib.aclrtWaitAndResetNotify(self.local_notifies[slot], stream, _WAIT_TIMEOUT_MS), "wait arrival"
         )
-        sum_peer_inputs(self._local_address + offset, self._remote_address + offset, output)
+        return self._local_address + offset, self._remote_address + offset
 
-    def _reduce_eager(self, tensor: torch.Tensor, output: torch.Tensor) -> None:
+    def _published_eager(self, tensor: torch.Tensor) -> tuple[int, int]:
         slot = _EAGER_SLOT
         offset = slot * _SLOT_STRIDE
         publish_peer_input(tensor, self._local_address + offset)
@@ -223,7 +262,9 @@ class PeerAllReduce:
         self._check(
             self.lib.aclrtWaitAndResetNotify(self.local_notifies[slot], stream, _WAIT_TIMEOUT_MS), "wait arrival"
         )
-        sum_peer_inputs(self._local_address + offset, self._remote_address + offset, output)
+        return self._local_address + offset, self._remote_address + offset
+
+    def _read_done_eager(self) -> None:
         stream = self._stream()
         self._check(self.lib.aclrtRecordNotify(self.remote_notifies[self._read_done_slot], stream), "publish read completion")
         self._check(

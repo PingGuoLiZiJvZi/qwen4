@@ -103,6 +103,11 @@ class AscendModelState(DefaultModelState):
 
     def __init__(self, vllm_config, model, encoder_cache, device):
         super().__init__(vllm_config, model, encoder_cache, device)
+        self._single_token_rope = None
+        if getattr(get_ascend_config(), "enable_single_token_rope_prepare", False) is True and self.rope_state is not None:
+            from vllm_ascend.ops.single_token_rope import SingleTokenRope
+
+            self._single_token_rope = SingleTokenRope()
         self._offload_req_ids: CpuGpuBuffer | None = None
         self._offload_token_to_req: CpuGpuBuffer | None = None
         self._offload_pool_slots: CpuGpuBuffer | None = None
@@ -455,7 +460,14 @@ class AscendModelState(DefaultModelState):
         expert_offload.prepare_inputs(self.model, input_batch)
 
     def prepare_inputs(self, input_batch, req_states) -> dict[str, Any]:
-        model_inputs = super().prepare_inputs(input_batch, req_states)
+        rope_engine = getattr(self, "_single_token_rope", None)
+        if (
+            rope_engine is not None
+            and rope_engine.prepare(self.rope_state, input_batch, req_states)
+        ):
+            model_inputs = {"positions": self.rope_state.get_positions(input_batch.num_tokens_after_padding)}
+        else:
+            model_inputs = super().prepare_inputs(input_batch, req_states)
         model_inputs.update(self.prepare_engram_inputs(input_batch, req_states))
         return model_inputs
 

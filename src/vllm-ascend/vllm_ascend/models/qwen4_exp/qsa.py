@@ -56,6 +56,7 @@ from vllm_ascend.ascend_config import get_ascend_config
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.attention_fence import attention_transfer_window
 from vllm_ascend.distributed.utils import all_gather_async
 from vllm_ascend.ops.linear import AscendMergedColumnParallelLinear
+from vllm_ascend.ops.weight_prefetch import prefetch_weight
 from vllm_ascend.ops.triton.linearnorm import split_qkv_rmsnorm_mrope as _qsa_split_prepare  # noqa: F401
 from vllm_ascend.ops.triton.qwen4_exp import gate as _qsa_gate  # noqa: F401
 from vllm_ascend.ops.triton.qwen4_exp import qsa_rmsnorm_mrope as _qsa_rmsnorm_mrope  # noqa: F401
@@ -64,6 +65,9 @@ from vllm_ascend.ops.triton.qwen4_exp.qsa import (
 )
 from vllm_ascend.ops.triton.qwen4_exp.qsa import (
     qsa_store_cache_rows as qsa_store_cache_rows_fused,
+)
+from vllm_ascend.ops.triton.qwen4_exp.qsa import (
+    qsa_store_cache_rows_pair as qsa_store_cache_rows_pair_fused,
 )
 from vllm_ascend.ops.triton.qwen4_exp.qsa import (
     qsa_store_key_position_rows as qsa_store_key_position_rows_fused,
@@ -522,6 +526,7 @@ class AscendQSAIndexer(upstream_indexer.QSAIndexer):
         projected_index_query: torch.Tensor | None = None,
         projected_index_key: torch.Tensor | None = None,
         indexer_pcp_payload: torch.Tensor | None = None,
+        prepare_gbsa_selection: bool = False,
     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
         """Run separate Ascend preparation with main's packed-input ABI."""
         del attn, qkv, slot_mapping, gate_out
@@ -574,8 +579,7 @@ class AscendQSAIndexer(upstream_indexer.QSAIndexer):
             if out is None:
                 raise RuntimeError("QSA top-k reuse requires an output buffer")
             return out, None
-        return (
-            self._select(
+        selection_result = self._select(
                 query[:num_tokens] if pcp_active else query,
                 compressed_metadata,
                 out,
@@ -585,9 +589,11 @@ class AscendQSAIndexer(upstream_indexer.QSAIndexer):
                 main_value_cache=main_value_cache,
                 main_slot_mapping=main_slot_mapping,
                 main_source_row_map=main_source_row_map,
-            ),
-            None,
+                return_prepared_selection=prepare_gbsa_selection,
         )
+        if prepare_gbsa_selection:
+            return selection_result
+        return selection_result, None
 
     def project_qk(
         self,
@@ -782,7 +788,8 @@ class AscendQSAIndexer(upstream_indexer.QSAIndexer):
         main_value_cache: torch.Tensor | None = None,
         main_slot_mapping: torch.Tensor | None = None,
         main_source_row_map: torch.Tensor | None = None,
-    ) -> torch.Tensor:
+        return_prepared_selection: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
         logger.info_once(
             "QSA is using native request-batched LightningIndexerV2 through the CANN Torch interface (page_size=%d).",
             self.compressed_key_cache.kv_cache.shape[1],
@@ -797,6 +804,7 @@ class AscendQSAIndexer(upstream_indexer.QSAIndexer):
                 self.compress_ratio,
                 out,
                 single_token_indexer=getattr(self, "_ascend_single_token_indexer", False),
+                return_prepared_selection=return_prepared_selection,
             )
         return qsa_select_paged_tokens_lightning_v2(
             query,
@@ -806,6 +814,7 @@ class AscendQSAIndexer(upstream_indexer.QSAIndexer):
             self.compress_ratio,
             out,
             single_token_indexer=getattr(self, "_ascend_single_token_indexer", False),
+            return_prepared_selection=return_prepared_selection,
             main_key=main_key,
             main_value=main_value,
             main_key_cache=main_key_cache,
@@ -852,6 +861,15 @@ class AscendQSAImpl(AttentionImplBase[Any]):
     ) -> None:
         del layer
         key_cache, value_cache = kv_cache
+        if (
+            key_cache.shape == value_cache.shape
+            and key_cache.shape[2] == 1
+            and key_cache.dtype == value_cache.dtype
+            and all(key_cache.stride(i) == value_cache.stride(i) for i in range(4))
+        ):
+            # The key and value rows share slots; one launch stores both.
+            qsa_store_cache_rows_pair_fused(key_cache, value_cache, slot_mapping, key, value, source_row_map)
+            return
         key_store_args = (key_cache, slot_mapping, key)
         value_store_args = (value_cache, slot_mapping, value)
         if source_row_map is None:
@@ -872,6 +890,7 @@ class AscendQSAImpl(AttentionImplBase[Any]):
         token_to_req: torch.Tensor,
         logical_positions: torch.Tensor | None = None,
         seq_lens: torch.Tensor | None = None,
+        prepared_selection: tuple[torch.Tensor, torch.Tensor] | None = None,
     ) -> torch.Tensor:
         # The base ABI forwards only `token_to_req`; the GBSA kernel also
         # needs the indexer-side positions/lengths, supplied by the Ascend
@@ -889,6 +908,7 @@ class AscendQSAImpl(AttentionImplBase[Any]):
             token_to_req,
             logical_positions,
             seq_lens,
+            prepared_selection,
         )
 
     def _dispatch_qsa(
@@ -901,6 +921,7 @@ class AscendQSAImpl(AttentionImplBase[Any]):
         token_to_req: torch.Tensor,
         logical_positions: torch.Tensor,
         seq_lens: torch.Tensor,
+        prepared_selection: tuple[torch.Tensor, torch.Tensor] | None = None,
     ) -> torch.Tensor:
         """Run the GBSA attention path selected for this step."""
         num_tokens = attn_metadata.num_actual_tokens
@@ -925,11 +946,13 @@ class AscendQSAImpl(AttentionImplBase[Any]):
             logger.info_once("QSA attention is using the CANN GBSA backend.")
             cu_q = getattr(attn_metadata, "qsa_request_cu_q", None)
             prepared = getattr(attn_metadata, "qsa_gbsa_metadata", None)
+            prepared_binding = getattr(attn_metadata, "qsa_gbsa_metadata_binding", None)
             # Draft steps can keep an earlier top-k selection as positions advance.
             # The per-row path recovers its residual length from the saved tail.
             if getattr(layer.indexer, "skip_topk", False):
                 cu_q = None
                 prepared = None
+                prepared_binding = None
             result = qsa_gbsa_attention(
                 query[:num_tokens],
                 key_cache,
@@ -943,6 +966,8 @@ class AscendQSAImpl(AttentionImplBase[Any]):
                 query_start_loc=cu_q,
                 max_query_len=max(attn_metadata.max_query_len, 1) if cu_q is not None else 1,
                 prepared_metadata=prepared,
+                prepared_selection=prepared_selection,
+                prepared_metadata_binding=prepared_binding,
             )
             if getattr(attn_metadata, "pcp_full_graph", False):
                 result.masked_fill_(logical_positions[:num_tokens, None, None] < 0, 0)
@@ -1353,6 +1378,22 @@ class AscendQwen4ExpQSAAttention(upstream_qsa.Qwen4ExpQSAAttention):
     """Qwen4Exp QSA owner bound to the Ascend implementation."""
 
     def __init__(self, *, vllm_config: VllmConfig, **kwargs) -> None:
+        if get_ascend_config().enable_native_qsa:
+            from vllm_ascend.ops.qwen4_decode_kernels import initialize_qwen4_decode_kernels
+
+            initialize_qwen4_decode_kernels(torch.device("npu", torch.npu.current_device()))
+        if get_ascend_config().enable_native_qsa_main:
+            from vllm_ascend.ops.qsa_main_prepare import initialize_qsa_main_prepare
+
+            initialize_qsa_main_prepare(torch.device("npu", torch.npu.current_device()))
+        if get_ascend_config().enable_native_gbsa:
+            from vllm_ascend.ops.native_gbsa import initialize_native_gbsa
+
+            initialize_native_gbsa(torch.device("npu", torch.npu.current_device()))
+        if get_ascend_config().enable_native_qsa_selection:
+            from vllm_ascend.ops.qsa_selection import initialize_qsa_selection
+
+            initialize_qsa_selection(torch.device("npu", torch.npu.current_device()))
         self.fuse_indexer_projection = False
         if vllm_config.parallel_config.prefill_context_parallel_size == 1:
             super().__init__(vllm_config=vllm_config, **kwargs)
@@ -1405,6 +1446,9 @@ class AscendQwen4ExpQSAAttention(upstream_qsa.Qwen4ExpQSAAttention):
             return super().forward(positions, hidden_states)
 
         rows = hidden_states.shape[0]
+        if rows == 1:
+            # Stage the output projection during the attention core.
+            prefetch_weight(getattr(self.o_proj, "weight", None), hidden_states)
         output = hidden_states.new_empty((rows, self.num_heads, self.head_dim))
         gate = torch.empty_like(output)
         layer_name = _encode_layer_name(self.layer_name)
@@ -1461,6 +1505,34 @@ class AscendQwen4ExpQSAAttention(upstream_qsa.Qwen4ExpQSAAttention):
         positions: torch.Tensor,
         gate_out: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        # Separate measured B4 M=1 path; do not broaden the A3/A5 hotpath gate.
+        section = getattr(self.rotary_emb, "mrope_section", None)
+        if (
+            get_ascend_config().enable_native_qsa_main
+            and not self.layer_name.startswith("mtp.")
+            and self.attn_output_gate
+            and self.num_heads == 8 and self.num_kv_heads == 1
+            and self.head_dim == 256 and self.q_size == 2048 and self.kv_size == 256
+            and self.q_norm.variance_epsilon == self.k_norm.variance_epsilon
+            and qkv.shape == (1, 4608) and qkv.dtype == torch.bfloat16 and qkv.is_contiguous()
+            and positions.shape == (3, 1) and positions.dtype == torch.int64
+            and getattr(self.rotary_emb, "rotary_dim", None) == 64
+            and getattr(self.rotary_emb, "is_neox_style", False)
+            and getattr(self.rotary_emb, "mrope_interleaved", False)
+            and section is not None and list(section) == [11, 11, 10]
+        ):
+            from vllm_ascend.ops import qsa_main_prepare  # registers opaque op
+
+            cache = self.rotary_emb._match_cos_sin_cache_dtype(qkv)
+            q, k, gate = torch.ops.vllm.qwen4_main_prepare(
+                qkv, self.q_norm.weight, self.k_norm.weight, cache, positions,
+                self.q_norm.variance_epsilon,
+            )
+            if gate_out is not None:
+                gate_out.copy_(gate.view_as(gate_out))
+                gate = gate_out.view(gate.shape)
+            return q, k, qkv[:, 4352:], gate
+
         # MTP FULL graph reuses the temporary rotary-cache workspace, so keep
         # the graph-safe decomposition for the draft layer.
         if self.layer_name.startswith("mtp.") or not self._main_fused_norm_rope_eligible(qkv, positions):
@@ -1661,9 +1733,16 @@ class AscendQwen4ExpQSAAttention(upstream_qsa.Qwen4ExpQSAAttention):
         fused_key_cache = canonicalize_singleton_dim_strides(main_key_cache) if can_fuse_main_store else None
         fused_value_cache = canonicalize_singleton_dim_strides(main_value_cache) if can_fuse_main_store else None
 
-        # Main's indexer returns (selection, prepared main outputs).  On the
-        # supported non-PCP layout, its LIv2 pack launch also stores main K/V.
-        selected = self.indexer(
+        # Keep selection and optional GBSA row outputs from this invocation
+        # together; the existing main K/V store transaction stays in place.
+        prepare_gbsa_selection = bool(
+            get_ascend_config().enable_native_qsa_selection
+            and pcp_context is None and not self.indexer.skip_topk
+            and getattr(main_metadata, "qsa_request_plan", None) is None
+            and getattr(main_metadata, "qsa_request_cu_q", None) is not None
+            and getattr(main_metadata, "qsa_gbsa_metadata", None) is not None
+        )
+        selected, prepared_selection = self.indexer(
             hidden_states,
             positions,
             self.topk_indices_buffer[:num_tokens],
@@ -1678,7 +1757,8 @@ class AscendQwen4ExpQSAAttention(upstream_qsa.Qwen4ExpQSAAttention):
             projected_index_query=projected_index_query,
             projected_index_key=projected_index_key,
             indexer_pcp_payload=indexer_pcp_payload,
-        )[0]
+            prepare_gbsa_selection=prepare_gbsa_selection,
+        )
         if selected.shape != (num_tokens, self.indexer.output_width):
             raise RuntimeError("QSA indexer returned an invalid selection shape")
         if not can_fuse_main_store:
@@ -1706,6 +1786,7 @@ class AscendQwen4ExpQSAAttention(upstream_qsa.Qwen4ExpQSAAttention):
                 token_to_req=side_metadata.token_to_req,
                 logical_positions=side_metadata.logical_positions,
                 seq_lens=side_metadata.seq_lens,
+                prepared_selection=prepared_selection,
             )
         maybe_save_kv_layer_to_connector(self.layer_name, list(self.kv_cache))
 

@@ -21,6 +21,7 @@ from vllm.distributed.device_communicators.base_device_communicator import Devic
 from vllm.logger import logger
 
 from vllm_ascend.ascend_config import get_ascend_config
+from vllm_ascend.distributed.device_communicators import peer_pending
 from vllm_ascend.distributed.device_communicators.int8_all_reduce import (
     QuantizedAllReduce,
 )
@@ -183,3 +184,29 @@ class NPUCommunicator(DeviceCommunicatorBase):
         if self.quantized_ar is not None and self.world_size > 1:
             return self.quantized_ar.all_reduce(input_)
         return super().all_reduce(input_)
+
+
+def maybe_all_reduce_deferred(tensor: torch.Tensor, group=None) -> torch.Tensor | None:
+    """Publish a single-token block TP partial for the fused HC reader.
+
+    Only a producer whose next kernel is the fused HC combine may defer; every
+    other reduction keeps the eager path. Returns None when the peer path does
+    not apply so callers fall back to their normal reduction.
+    """
+    if group is None:
+        from vllm.distributed import get_tp_group
+
+        group = get_tp_group()
+    communicator = getattr(group, "device_communicator", None)
+    peer = getattr(communicator, "peer_ar", None)
+    if peer is None:
+        logger.info_once("peer defer: no peer communicator")
+        return None
+    if not peer.can_defer(tensor):
+        logger.info_once(
+            "peer defer skipped: block_width=%d shape=%s dtype=%s",
+            peer_pending.block_width(), tuple(tensor.shape), tensor.dtype,
+        )
+        return None
+    logger.info_once("peer defer engaged for shape %s", tuple(tensor.shape))
+    return peer.reduce_deferred(tensor)

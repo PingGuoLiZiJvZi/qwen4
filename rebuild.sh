@@ -45,6 +45,23 @@ if ! sudo -n docker run --rm --name qwen4-ops-build \
     cd /workspace/src/vllm-ascend
     trap '\''chown -R "$BUILD_OWNER_UID:$BUILD_OWNER_GID" /workspace/src/vllm-ascend'\'' EXIT
     python3 -m pip install -v --no-build-isolation --no-deps --no-cache-dir -e .
+    nm -D --defined-only vllm_ascend/libqwen4_gbsa_provider_owned.so |
+      grep " qwen4_gbsa_owned_provider_v1_launch$" >/dev/null
+    # Verify the independent balanced dense library before any service restart.
+    nm -D --defined-only vllm_ascend/libsingle_token_balanced_dense_gemv.so |
+      grep " single_token_balanced_dense_gemv_launch$" >/dev/null
+    # Fail before restarting if an old joint library was accidentally retained.
+    nm -D --defined-only vllm_ascend/libjoint_expert_gemv.so |
+      grep " joint_expert_down_raw_launch$" >/dev/null
+    nm -D --defined-only vllm_ascend/libjoint_expert_gemv.so |
+      grep " joint_expert_gate_raw_launch$" >/dev/null
+    nm -D --defined-only vllm_ascend/libsingle_qsa_metadata.so |
+      grep " single_qsa_metadata_v2_launch$" >/dev/null
+    nm -D --defined-only vllm_ascend/libqwen4_moe_complete_tail.so |
+      grep " qwen4_moe_complete_tail_v1_launch$" >/dev/null
+    # The packed GDN entry must be installed under its independent new name.
+    nm -D --defined-only vllm_ascend/libqwen4_gdn_sigmoid_packed_chain.so |
+      grep " qwen4_gdn_sigmoid_chain_v1_launch$" >/dev/null
   ' 2>&1 | tee "$log_file"; then
   echo "Build failed; service remains stopped. See $log_file" >&2
   exit 1

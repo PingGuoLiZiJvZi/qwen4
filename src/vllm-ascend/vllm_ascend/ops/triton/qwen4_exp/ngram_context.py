@@ -62,6 +62,10 @@ def prepare_ngram_context(
         raise ValueError("computed length capacity is smaller than history request capacity")
     if any(t.device != context.device for t in (history, request_indices, computed_lengths)):
         raise ValueError("ngram preparation inputs must be on the same device")
+    from vllm_ascend.ops.single_token_ngram import maybe_native_ngram_context
+
+    if maybe_native_ngram_context(context,request_indices,computed_lengths,history,live_requests,eos_token):
+        return context
     if context.numel():
         _prepare_ngram_context_kernel[(triton.cdiv(context.numel(), 128),)](
             context, request_indices, computed_lengths, history, live_requests,

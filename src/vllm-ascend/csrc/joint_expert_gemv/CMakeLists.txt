@@ -1,0 +1,23 @@
+cmake_minimum_required(VERSION 3.18)
+
+# This directory can be built alone for kernel iteration, or by the wheel build.
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    project(joint_expert_gemv LANGUAGES C CXX)
+    set(SOC_VERSION Ascend910B4-1 CACHE STRING "Ascend target")
+    set(ASCEND_CANN_PACKAGE_PATH /usr/local/Ascend/ascend-toolkit/latest CACHE PATH "CANN")
+    include(${ASCEND_CANN_PACKAGE_PATH}/tools/tikcpp/ascendc_kernel_cmake/ascendc.cmake)
+endif()
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+ascendc_library(joint_expert_gemv_kernel STATIC joint_expert_gemv.cpp)
+# Keep each kernel entry in a separate TU/library for reliable Ascend metadata.
+ascendc_library(joint_expert_down_raw_kernel STATIC joint_expert_down_raw.cpp)
+ascendc_library(joint_expert_gate_raw_kernel STATIC joint_expert_gate_raw.cpp)
+add_library(joint_expert_gemv SHARED host.cpp)
+target_compile_features(joint_expert_gemv PRIVATE cxx_std_17)
+target_include_directories(joint_expert_gemv PRIVATE ${ASCEND_CANN_PACKAGE_PATH}/include)
+target_link_directories(joint_expert_gemv PRIVATE ${ASCEND_CANN_PACKAGE_PATH}/lib64)
+target_compile_definitions(joint_expert_gemv PRIVATE _GLIBCXX_USE_CXX11_ABI=0)
+target_link_libraries(joint_expert_gemv PRIVATE joint_expert_gemv_kernel joint_expert_down_raw_kernel joint_expert_gate_raw_kernel tiling_api platform register ascendcl)
+if(DEFINED VLLM_ASCEND_INSTALL_PATH)
+    install(TARGETS joint_expert_gemv DESTINATION ${VLLM_ASCEND_INSTALL_PATH})
+endif()

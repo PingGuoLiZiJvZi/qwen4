@@ -16,7 +16,11 @@ from typing import Any
 
 import torch
 
-from vllm_ascend.ops.gbsa import generic_block_sparse_attention_metadata
+from vllm_ascend.ops.li_metadata_diagnostic import (
+    LI_METADATA_DIAGNOSTIC_ENABLED, run_li_metadata_with_diagnostic,
+)
+
+from vllm_ascend.ops.gbsa import _gbsa_metadata_op
 
 from .gbsa import GBSA_COMPRESS_RATIO, GBSA_PAGE_SIZE
 
@@ -148,6 +152,14 @@ class Qwen4ExpPreparedInputAdapter:
         self._rope_buffers: dict[tuple[int, tuple[int, ...], torch.dtype, torch.device], torch.Tensor] = {}
         self._graph_query_offsets: dict[tuple[torch.device, int, int], torch.Tensor] = {}
         self._metadata_buffers: dict[tuple[object, ...], torch.Tensor] = {}
+        from vllm_ascend.ascend_config import get_ascend_config
+        from vllm_ascend.ops.gbsa_provider_owner import ProviderMetadataOwner
+
+        config = get_ascend_config()
+        self._gbsa_provider_owner = (
+            ProviderMetadataOwner() if getattr(config, "enable_provider_owned_gbsa_schedule", False) is True
+            and config.enable_native_gbsa is True else None
+        )
         self._metadata_graphs: dict[tuple[object, ...], tuple[Any, tuple, tuple]] = {}
 
         for layer in self._layers:
@@ -244,6 +256,7 @@ class Qwen4ExpPreparedInputAdapter:
                     layer.layer_name, layer.indexer.compressed_key_cache.prefix,
                     getattr(main, "qsa_request_cu_q", None), main.qsa_gbsa_metadata,
                     compressed.qsa_lightning_v2_metadata,
+                    getattr(main, "qsa_gbsa_metadata_binding", None),
                 ))
                 inputs.extend(self._metadata_graph_inputs(main, raw, compressed))
             graph_entry = (graph, tuple(bindings), tuple(t for t in inputs if t is not None))
@@ -252,9 +265,10 @@ class Qwen4ExpPreparedInputAdapter:
         graph.replay()
         # Builders create new metadata objects each step. Rebind them to the
         # same captured outputs; their dynamic contents were refreshed above.
-        for layer_name, compressed_name, cu_q, gbsa, lightning in bindings:
+        for layer_name, compressed_name, cu_q, gbsa, lightning, gbsa_owner in bindings:
             metadata[layer_name].qsa_request_cu_q = cu_q
             metadata[layer_name].qsa_gbsa_metadata = gbsa
+            metadata[layer_name].qsa_gbsa_metadata_binding = gbsa_owner
             metadata[compressed_name].qsa_lightning_v2_metadata = lightning
 
     @staticmethod
@@ -317,7 +331,7 @@ class Qwen4ExpPreparedInputAdapter:
         *,
         full_graph: bool,
     ) -> None:
-        prepared_this_step: dict[tuple[object, ...], torch.Tensor] = {}
+        prepared_this_step: dict[tuple[object, ...], Any] = {}
         for layer in self._layers:
             main = metadata.get(layer.layer_name)
             raw = metadata.get(layer.indexer.raw_key_cache.prefix)
@@ -333,6 +347,7 @@ class Qwen4ExpPreparedInputAdapter:
             # Mixed Prefill/Decode dispatch slices GBSA rows dynamically.  Keep
             # its existing per-span fallback; the hot decode-only path has no
             # host request plan and can safely reuse one prepared schedule.
+            main.qsa_gbsa_metadata_binding = None
             if getattr(main, "qsa_request_plan", None) is None:
                 self._prepare_gbsa(
                     layer,
@@ -364,7 +379,7 @@ class Qwen4ExpPreparedInputAdapter:
         metadata: Any,
         *,
         full_graph: bool,
-        prepared_this_step: dict[tuple[object, ...], torch.Tensor],
+        prepared_this_step: dict[tuple[object, ...], Any],
     ) -> None:
         # QSA forward slices query rows to this existing metadata field.
         # Keep padded request capacity and use the same device boundaries as LI.
@@ -426,14 +441,25 @@ class Qwen4ExpPreparedInputAdapter:
             return
         import cann_ops_transformer  # noqa: F401
 
-        generated = torch.ops.cann_ops_transformer.lightning_indexer_metadata(
-            layer.indexer.index_n_heads,
-            1,
-            head_dim,
-            block_topk,
-            batch_size=requests,
-            **common,
-        )
+        if LI_METADATA_DIAGNOSTIC_ENABLED:
+            generated = run_li_metadata_with_diagnostic(
+                torch.ops.cann_ops_transformer.lightning_indexer_metadata,
+                layer.indexer.index_n_heads, 1, head_dim, block_topk,
+                diagnostic_site=f"input_adapter:{layer.layer_name}",
+                diagnostic_metadata=metadata, diagnostic_rows=rows,
+                diagnostic_requests=requests, diagnostic_source_seq=lengths,
+                diagnostic_source_cu=query_start_loc,
+                batch_size=requests, **common,
+            )
+        else:
+            generated = torch.ops.cann_ops_transformer.lightning_indexer_metadata(
+                layer.indexer.index_n_heads,
+                1,
+                head_dim,
+                block_topk,
+                batch_size=requests,
+                **common,
+            )
         metadata.qsa_lightning_v2_metadata = self._persistent_metadata(
             signature,
             generated,
@@ -447,8 +473,9 @@ class Qwen4ExpPreparedInputAdapter:
         raw: Any,
         *,
         full_graph: bool,
-        prepared_this_step: dict[tuple[object, ...], torch.Tensor],
+        prepared_this_step: dict[tuple[object, ...], Any],
     ) -> None:
+        main.qsa_gbsa_metadata_binding = None
         live_rows = int(main.num_actual_tokens)
         rows = int(raw.token_to_req.shape[0]) if full_graph else live_rows
         if rows == 0:
@@ -508,6 +535,7 @@ class Qwen4ExpPreparedInputAdapter:
         prepared = prepared_this_step.get(signature)
         if prepared is not None:
             main.qsa_gbsa_metadata = prepared
+            main.qsa_gbsa_metadata_binding = prepared_this_step.get(("gbsa-owner", signature))
             return
         if graph_cu_q is not None and graph_offsets is not None and not fixed_width:
             graph_cu_q.copy_(graph_offsets)
@@ -545,7 +573,10 @@ class Qwen4ExpPreparedInputAdapter:
             residual_block_mode=1,
             is_consistent_topk=False,
         )
-        generated = generic_block_sparse_attention_metadata(
+        # Resolve exactly the same provider used by the public wrapper. Keep
+        # the actual callable as provenance, not a guessed provider name.
+        provider = _gbsa_metadata_op()
+        generated = provider(
             sparse_idx,
             sparse_count,
             int(layer.num_heads),
@@ -560,6 +591,19 @@ class Qwen4ExpPreparedInputAdapter:
             generated if request_layout and graph_cu_q is None else self._persistent_metadata(signature, generated)
         )
         prepared_this_step[signature] = main.qsa_gbsa_metadata
+        owner = self._gbsa_provider_owner
+        if (owner is not None and rows == live_rows == requests == 1
+                and request_layout and graph_cu_q is not None and fixed_width == 1
+                and max_query_len == 1 and max_groups == 512
+                and (int(layer.num_heads), num_kv_heads, int(layer.head_dim)) == (8, 1, 256)
+                and tuple(main.block_table.shape) == (1, 260)
+                and getattr(raw, "pcp_context", None) is None
+                and not getattr(layer.indexer, "skip_topk", False)):
+            binding = owner.record_provider_output(
+                provider, generated, main.qsa_gbsa_metadata, cu_q, kv_lengths,
+            )
+            main.qsa_gbsa_metadata_binding = binding
+            prepared_this_step[("gbsa-owner", signature)] = binding
 
 
 __all__ = ["Qwen4ExpPreparedInputAdapter"]

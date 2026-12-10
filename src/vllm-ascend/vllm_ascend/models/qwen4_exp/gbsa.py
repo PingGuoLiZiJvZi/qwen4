@@ -3,6 +3,8 @@
 
 import torch
 
+from vllm_ascend.ascend_config import get_ascend_config
+
 from vllm_ascend.ops.gbsa import (
     generic_block_sparse_attention,
     generic_block_sparse_attention_metadata,
@@ -25,7 +27,9 @@ def qsa_gbsa_attention(
     seq_lens: torch.Tensor,
     output: torch.Tensor,
     prepared_metadata: torch.Tensor | None = None,
+    prepared_selection: tuple[torch.Tensor, torch.Tensor] | None = None,
     *,
+    prepared_metadata_binding: object | None = None,
     query_start_loc: torch.Tensor | None = None,
     max_query_len: int | None = None,
 ) -> torch.Tensor:
@@ -83,9 +87,21 @@ def qsa_gbsa_attention(
         # Single-token draft graphs replay one query per row, including padded requests.
         query_start_loc = torch.arange(query.shape[0] + 1, dtype=torch.int64, device=query.device)
 
-    sparse_idx, sparse_count, kv_lengths, cu_q, page_table = prepare_qsa_gbsa_inputs(
-        compact_indices, logical_positions, seq_lens, token_to_req, block_table, num_kv_heads, query_start_loc
-    )
+    if prepared_selection is None:
+        sparse_idx, sparse_count, kv_lengths, cu_q, page_table = prepare_qsa_gbsa_inputs(
+            compact_indices, logical_positions, seq_lens, token_to_req, block_table, num_kv_heads, query_start_loc
+        )
+    else:
+        # These outputs are passed from this same indexer invocation, never
+        # cached in metadata or reused across MTP skip-topk steps.
+        sparse_idx, sparse_count = prepared_selection
+        if (prepared_metadata is None or query_start_loc is None or num_kv_heads != 1
+                or query.shape[0] != 1 or sparse_idx.shape != (1,1,512)
+                or sparse_count.shape != (1,1) or sparse_idx.dtype != torch.int32
+                or sparse_count.dtype != torch.int32
+                or any(t.device != query.device or not t.is_contiguous() for t in prepared_selection)):
+            raise ValueError("Prepared native QSA selection does not match GBSA request layout")
+        kv_lengths, cu_q, page_table = seq_lens, query_start_loc, block_table
     common = dict(
         cu_seqlens_q=cu_q,
         seqused_kv=kv_lengths,
@@ -114,6 +130,16 @@ def qsa_gbsa_attention(
     use_direct_output = output.is_contiguous() and hasattr(
         torch.ops._C_ascend, "npu_generic_block_sparse_attention_out"
     )
+    if use_direct_output and get_ascend_config().enable_native_gbsa:
+        # Register an opaque runtime dispatcher; FakeTensor tracing reads no pointers.
+        from vllm_ascend.ops.native_gbsa import native_gbsa_out
+
+        native_gbsa_out(
+            query, key_cache, value_cache, sparse_idx, sparse_count, metadata,
+            cu_q, kv_lengths, page_table, output,
+            metadata_binding=prepared_metadata_binding,
+        )
+        return output
     output_args = {"out": output} if use_direct_output else {}
     result, _ = generic_block_sparse_attention(
         query.contiguous(),

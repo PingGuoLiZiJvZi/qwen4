@@ -52,6 +52,9 @@ class RoutedMoEMilestones:
     shared_activation_overlap_start: torch.npu.Event | None = None
     routed_combine_start: torch.npu.Event | None = None
     routed_finalize_done: torch.npu.Event | None = None
+    # Runtime-only tensor carried inside the opaque MoE forward entry.
+    joint_shared_out: torch.Tensor | None = None
+    joint_tail_payload: object | None = None
 
     @property
     def has_fine_grained_stage_events(self) -> bool:

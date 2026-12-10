@@ -2,6 +2,8 @@ import torch
 from vllm.triton_utils import tl, triton
 from vllm.utils.torch_utils import direct_register_custom_op
 
+from vllm_ascend.ops.qwen4_decode_kernels import maybe_native_norm, native_qsa_enabled
+
 
 @triton.jit
 def _rotary_row(cache, position_ptr, token_id, token_stride, max_position, indexed: tl.constexpr):
@@ -148,6 +150,10 @@ def triton_qsa_rmsnorm_mrope(
             raise ValueError("QSA MRoPE requires three position axes and sections")
     cos_sin_stride_axis = cos_sin.stride(0) if positions is None and has_mrope else 0
 
+    if native_qsa_enabled():
+        native = maybe_native_norm(tensor, weight, cos_sin, positions, eps, mrope_section, rope_dim)
+        if native is not None:
+            return native
     output = torch.empty_like(tensor)
     num_tokens, num_heads, head_dim = tensor.shape
     if not num_tokens:

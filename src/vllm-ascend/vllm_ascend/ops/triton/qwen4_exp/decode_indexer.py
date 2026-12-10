@@ -5,6 +5,8 @@ import torch
 import torch_npu
 from vllm.triton_utils import tl, triton
 
+from vllm_ascend.ops.qwen4_decode_kernels import native_qsa_enabled
+
 _HEADS = 4
 _HEAD_DIM = 128
 _PAGE_SIZE = 32
@@ -85,6 +87,9 @@ def single_token_indexer(query, cache, weights, table, lengths, max_seq_len) -> 
     boundaries match LI-v2, with ordinary reduction-order rounding differences.
     """
     groups = max(_TOP_K, triton.next_power_of_2(triton.cdiv(max_seq_len, _COMPRESS_RATIO)))
+    if native_qsa_enabled():
+        scores = torch.ops.vllm.qwen4_decode_scores(query, cache, weights, table, lengths, max_seq_len)
+        return torch.topk(scores, _TOP_K, sorted=True).indices.reshape(1, _TOP_K)
     scores = torch.empty(groups, device=query.device, dtype=torch.float32)
     _decode_indexer_scores_kernel[(triton.cdiv(groups, _KEY_TILE),)](
         query, cache, weights, table, lengths, scores, cache.stride(0), cache.stride(1),

@@ -4,9 +4,11 @@
 
 接口：`http://127.0.0.1:8000/v1`。容器名：`qwen4-bf16-tp2`。
 
-完整方案与证据汇总见 [吞吐优化方案与Profile报告](吞吐优化方案与Profile报告.md)：当前保留实现、历史最佳单次短测、两卡decode时间组成、有效计算强度/HBM/流水计数、失败方案和复现入口。该报告整理已有数据，未恢复已暂停的性能实验。
+完整方案与证据汇总见 [吞吐优化方案与Profile报告](吞吐优化方案与Profile报告.md)：保留实现、两卡decode时间组成、有效计算强度/HBM/流水计数、失败方案和复现入口。报告主体为r31快照，后续记录单独链接；性能目标现已恢复active。
 
-当前开发候选短测（4096输入/256输出）为 **106.75tps**，输出与基线一致；与r30单次106.92接近，尚未证明稳定整网提速。最后完整4096/4096仍为 **51.85tps**。最新 [r31记录](deployment/optimization/r31-projection-layout/结果.md)：按三个实际形状预打包BF16 dense NZ，投影任务和减少约0.075–0.092ms/token；整卡计算仍约8.14–8.19ms。原生Cube MoE保留，200tps及TTFT88ms尚未达成，持续进度见 [STATUS](deployment/optimization/STATUS.md)。
+当前运行r90：正式 **4096输入/4096输出、batch1为136.198tps，TTFT896.8ms**，较此前正式最好r86提高 **5.411%**，prompt及冷/热4096输出ID全同r01。一次六项合批启动后直接冷1热1；设备计算约 **6.58ms/token**，任务1110→1040，均衡6144、packed GDN、MoE完整尾部、owned GBSA及INT32 metadata全部命中，HC up唯一NZ转置方向已从CSV确认。计算/通信重叠仍仅约2.5µs，未新增当前HBM/有效强度计数。详见[r90完整结果与profile](deployment/optimization/r90-decode-pipeline-batch/结果.md)。200tps、计算5ms及其余开销隐藏仍未达，goal active，进度见[STATUS](deployment/optimization/STATUS.md)。
+
+最近一次MemoryAccess配对结果（r52/r59历史计数，非r90新采样）：364次矩阵投影有效 **0.983396 FLOPs/GM B**，HC down约0.898、专家约0.99；全任务GM约3.904GB/token/card。GM包含L2，不能称物理HBM计数；完整模型精确分子尚未配齐，见 [当前强度与优化选择](deployment/optimization/r59-current-intensity/当前强度与选择.md)。
 
 ## 命令入口
 
@@ -57,7 +59,8 @@
 - `src/vllm-ascend/vllm_ascend/models/qwen4_exp/ple_embedding.py`：Engram/PLE 主机表及访问。
 - `src/vllm-ascend/vllm_ascend/ops/triton/qwen4_exp/`：Qwen4 Triton 算子。
 - `src/vllm-ascend/csrc/direct_expert_gemv/`：单token原生Cube专家GEMV；`enable_cube_moe`默认关闭，当前dev开启，沿用`./qwen4.sh rebuild`编译。Python入口为`vllm_ascend/ops/direct_expert_gemv.py`。
-- `src/vllm-ascend/vllm_ascend/ops/linear.py`：dense权重加载布局；`bf16_dense_nz_shapes`默认空，当前dev选择`[[2048,2048],[256,2048],[2048,640]]`（输入宽度、输出宽度）。不改变三维MoE布局；修改配置后重新创建dev容器。
+- `src/vllm-ascend/vllm_ascend/ops/linear.py`：dense权重加载布局；`bf16_dense_nz_shapes`默认空，当前dev选择`[[2048,2048],[256,2048],[2048,640],[2048,6144]]`（输入宽度、输出宽度）。不改变三维MoE布局；修改配置后重新创建dev容器。
+- `src/vllm-ascend/csrc/single_token_balanced_dense_gemv/`：BF16 单行 2048→6144 的20核 K96原生投影；typed `enable_single_token_balanced_dense_gemv` 默认关闭，复用加载期唯一NZ权重。其他形状和prefill仍走现有路径；`./rebuild.sh --jobs 4` 构建并校验独立库符号，按该入口原语义操作服务。
 - `src/vllm-ascend/vllm_ascend/worker/v2/`：Ascend 模型执行。
 
 ## test：测试次数和统计口径
@@ -105,7 +108,11 @@ PROFILER_CONFIG='{"profiler":"torch","torch_profiler_dir":"/deployment/profiles/
 
 `./qwen4.sh profile memory --seconds 2`使用运行容器中的`msprof`采集逻辑卡0/1（物理10/11）的系统级HBM/LLC计数，100Hz，默认2秒，允许1–5秒。先短预热，再发送4096输入的单请求，收到首token后启动采集；输出长度为`max(512, (seconds+1)*256)`，不跑4096输出全长测试。等待其他profile结束后运行。结果在`deployment/profiles/memory-*/`，含collector日志、客户端token墙钟时间和工具自动解析数据；分析时只取落在实际decode区间内的样本，不能把请求计时当未采样吞吐。
 
-`./qwen4.sh profile python --seconds 2`在4096输入的短decode收到首token后，对两个运行中的TP worker做100Hz、非阻塞的Python栈采样，无需重启。默认16输出预热、480输出采样请求，允许1–5秒；不与NPU profiler并发。工具固定为py-spy 0.4.1，首次安装：`python3 -m pip install --target deployment/tools/python-profile -r deployment/tools/python-profile-requirements.txt`。结果在`deployment/profiles/python-*/`，含两worker的speedscope JSON、日志、客户端token时间和自动生成的`python-summary.json`。本机ARM工具仅采Python栈；非阻塞读取失败的样本会丢弃，汇总只统计有效主线程样本，不能把比例当CPU/设备绝对时间，也不能累加嵌套inclusive占比。请求计时受采样影响，不作为正常吞吐。
+`./qwen4.sh profile python --seconds 2`默认只发送一次固定4096输入/4096输出请求，跳过额外预热；累计收到2048个输出token后，对两个运行中的TP worker做250Hz、含idle线程的非阻塞Python栈采样，无需重启。默认直接读取r01参考JSON的4096个prompt token IDs，不再重新tokenize。参数：`--output-tokens`默认4096、`--warmup-tokens`默认0（0表示跳过，可显式指定一次额外预热）、`--after-token`默认2048（须满足`1 <= after-token < output-tokens`）、`--rate`默认250、`--seconds`默认2且允许1–5秒；`--reference`可指定含同样4096个prompt IDs的JSON。不与NPU profiler并发。
+
+工具固定为py-spy 0.4.1，首次安装：`python3 -m pip install --target deployment/tools/python-profile -r deployment/tools/python-profile-requirements.txt`。结果在`deployment/profiles/python-*/`，含两worker的speedscope JSON、日志、客户端token时间和自动生成的`python-summary.json`。`client-results.json`还保存每个worker主线程在collector启动前及结束时的只读`/proc/PID/schedstat`快照和runtime/runqueue-wait/timeslices差值；后台线程在采样进程结束时读取，不等4096输出结束。该窗口包含collector启动/退出开销，runqueue wait仅表示可运行但未获CPU的等待，不能单独证明GC，也不包含所有阻塞等待。
+
+本机ARM工具仅采Python栈；非阻塞读取失败的样本会丢弃，汇总只统计有效主线程样本，不能把比例当CPU/设备绝对时间，也不能累加嵌套inclusive占比。请求计时受采样影响，不作为正常吞吐。
 
 采集后自动调用`deployment/analyze_hbm.py`，按每卡所有HBM通道积分并输出`hbm-summary.json`，修剪采样边界，只统计实际decode区间。首次约4K上下文实测每卡3.868/3.857GB/token，整个decode窗口平均约303GB/s；有效数学FLOPs分子仍是估算，尚未严格证明1.05FLOPs/B。
 
@@ -115,6 +122,8 @@ PROFILER_CONFIG='{"profiler":"torch","torch_profiler_dir":"/deployment/profiles/
 
 采集过程可能增加请求耗时，应使用未采集基准衡量实际吞吐，用时间线定位瓶颈。
 
+首次LI参数诊断由`config.env`的`QWEN4_LI_METADATA_DIAGNOSTIC`控制，默认0，当前dev分支为1；下次正常创建容器时生效。每rank至多首单token准备和首prefill两份小数组/descriptor，采值会同步producer并可能改变race，不能当修复。热请求前已取完后不继续复制；详见[r84诊断边界](deployment/optimization/r84-gdn-dense-diagnostic/结果.md)。
+
 ## rebuild：一键重编译
 
 `./rebuild.sh` 等同 `./qwen4.sh rebuild`，默认 8 个编译任务。可用 `./rebuild.sh --jobs 16` 调整；`--no-restart` 表示只编译、不恢复服务。
@@ -123,9 +132,11 @@ PROFILER_CONFIG='{"profiler":"torch","torch_profiler_dir":"/deployment/profiles/
 
 该入口编译 vllm-ascend 自带的 AscendC/C++ 扩展；Triton Python 算子修改后重启服务，由 JIT 按源码生成缓存。CANN 自带算子包不在该源码树中。完整重编译入口尚未实跑验收；导出源码附带的旧 CMake 缓存路径仍需处理。
 
+本机旧CANN构建工具已复现“同一源文件多个kernel入口的metadata编号重复”问题，会使声明的MIX比例与实际启动不符。新增实验kernel按每入口一个源文件编译；构建后可用[r57 CPU ELF审计](deployment/optimization/r57-gdn-c1v1-control/SDK多入口metadata问题.md)核对函数符号与metadata，性能归因再以实际profile核数为准。不要以源码声明或编译成功代替实际执行比例。
+
 本次 decode 分析见 [性能分析报告](deployment/profiles/分析报告.md)。已经解析的数据可通过 `python3 deployment/analyze_decode_profile.py` 重新汇总；该命令不发送推理请求。
 
-当前优化目标为 4096-in/4096-out、batch=1，decode 200 tokens/s：计算预算5ms/token，传输、同步等其他开销目标全部隐藏；随后优化 TTFT 至接近 88 ms。`config.env` 的 `COMPILATION_CONFIG` 已设置 batch=1 的 `FULL_DECODE_ONLY` 图，正在验证；旧 eager 配置保存在 `deployment/optimization/r01-graph/`。
+当前优化目标为 4096-in/4096-out、batch=1，decode 200 tokens/s：计算预算5ms/token，传输、同步等其他开销目标全部隐藏。TTFT只记录观测值。`config.env` 的 `COMPILATION_CONFIG` 已设置并验证 batch=1 的 `FULL_DECODE_ONLY` 图；旧 eager 配置保存在 `deployment/optimization/r01-graph/`。
 
 首轮图执行优化已通过真实权重生成及 128-token greedy 与 eager 精确比对。4096/4096、batch=1、固定冷1热1的热请求实测 decode **51.446 tokens/s**，TTFT **866.28 ms**；结果见 `deployment/benchmarks/20261209T105827.163829Z.json`。目标 200 tokens/s / 88 ms 尚未达到，进度与后续热点见 `deployment/optimization/STATUS.md`。
 

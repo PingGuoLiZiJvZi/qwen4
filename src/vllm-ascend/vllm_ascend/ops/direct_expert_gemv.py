@@ -14,10 +14,18 @@ import torch
 import torch_npu
 
 _TOP_K = 8
-_OUTPUT_TILE = 256
 _BASE_K = 256
 _HIDDEN = 2048
 _INTERMEDIATE = 256
+# Task count = 8 experts * width / tile over 20 Cube cores. A finer tile on the
+# wide down projection was measured slower (1347 -> 1408us): the extra
+# per-task setup outweighs the better core balance, so both shapes keep 256.
+_OUTPUT_TILE = 256
+
+
+def _output_tile(width: int) -> int:
+    del width
+    return _OUTPUT_TILE
 
 
 class DirectExpertGemv:
@@ -37,9 +45,11 @@ class DirectExpertGemv:
         self.workspace_bytes = max(self.library.direct_expert_workspace_bytes(), 1024 * 1024)
         self.workspaces: dict[int, torch.Tensor] = {}
         self.tilings = {}
-        for reduction in (_HIDDEN, _INTERMEDIATE):
+        for reduction, width in ((_HIDDEN, 2 * _INTERMEDIATE), (_INTERMEDIATE, _HIDDEN)):
             host = ctypes.create_string_buffer(2048)
-            size = self.library.direct_expert_make_tiling(reduction, _OUTPUT_TILE, _BASE_K, host, len(host))
+            size = self.library.direct_expert_make_tiling(
+                reduction, _output_tile(width), _BASE_K, host, len(host)
+            )
             if size <= 0:
                 raise RuntimeError(f"Direct expert GEMV tiling failed: {size}")
             self.tilings[reduction] = torch.tensor(list(host.raw[:size]), device=device, dtype=torch.uint8)
@@ -80,7 +90,7 @@ class DirectExpertGemv:
         native_stream = stream.npu_stream
         code = self.library.direct_expert_launch(
             native_stream, source.data_ptr(), weight.data_ptr(), expert_ids.data_ptr(), output.data_ptr(),
-            reduction, width, _OUTPUT_TILE, int(shared_input), int(expert_ids.dtype == torch.int64),
+            reduction, width, _output_tile(width), int(shared_input), int(expert_ids.dtype == torch.int64),
             workspace.data_ptr(), self.tilings[reduction].data_ptr(),
         )
         if code != 0:

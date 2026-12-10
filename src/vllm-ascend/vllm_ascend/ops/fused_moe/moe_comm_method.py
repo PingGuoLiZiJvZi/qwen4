@@ -77,7 +77,7 @@ def setup_moe_comm_method(moe_config):
 
 @dataclass
 class FusedExpertsResult:
-    routed_out: torch.Tensor
+    routed_out: torch.Tensor | None
     # This field is for shared experts and should be set by the MoE
     # communication method that supports shared experts in parallel with routed
     # experts.
@@ -88,6 +88,9 @@ class FusedExpertsResult:
     # For EPLB load recording
     group_list_type: int = 1
     expert_tokens: torch.Tensor | None = None
+    # Ungated local shared partial produced by the opt-in joint MLP.
+    joint_shared_out: torch.Tensor | None = None
+    joint_tail_payload: object | None = None
 
 
 class MoECommMethod(ABC):

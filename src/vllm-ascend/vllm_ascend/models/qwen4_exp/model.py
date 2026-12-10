@@ -27,6 +27,8 @@ from vllm.models.qwen4_exp.amd import hyperconnection as upstream_hc
 from vllm.multimodal import MULTIMODAL_REGISTRY
 from vllm.sequence import IntermediateTensors
 
+from vllm_ascend.ascend_config import get_ascend_config
+from vllm_ascend.distributed.device_communicators import peer_pending
 from vllm_ascend.models.common.ops.sequence_parallel import (
     sp_all_gather,
     sp_reduce_scatter,
@@ -138,6 +140,9 @@ class AscendQwen4ExpModel(upstream_model.Qwen4ExpModel):
         self._share_qsa_topk_buffers = not use_pcp and not parallel.use_ubatching
         with share_target_topk_buffers(self._share_qsa_topk_buffers):
             super().__init__(vllm_config=vllm_config, prefix=prefix)
+        # Declare the single-token block width so only block TP partials may
+        # hand their peer sum to the fused HC reader.
+        peer_pending.set_block_width(getattr(self.config, "hidden_size", 0))
         model_layers = self.layers[self.start_layer : self.end_layer]
         # The host metadata builder can prepare the first block-table column
         # once per step.  Opt every Qwen4Exp GDN layer into that shared vector
@@ -145,6 +150,16 @@ class AscendQwen4ExpModel(upstream_model.Qwen4ExpModel):
         for layer in model_layers:
             if hasattr(layer, "linear_attn"):
                 layer.linear_attn.use_contiguous_conv_indices = True
+                # Let the GDN out-projection hand a single-token block partial
+                # to the fused HC reader instead of reducing eagerly.
+                out_proj = getattr(layer.linear_attn, "out_proj", None)
+                if (
+                    get_ascend_config().enable_peer_all_reduce
+                    and out_proj is not None
+                    and getattr(out_proj, "pcp_group", None) is None
+                ):
+                    out_proj.reduce_results = False
+                    layer.linear_attn.defer_out_proj_reduce = True
         if use_pcp:
             from vllm_ascend.attention.gdn import shard_gdn_heads_over_pcp
 
@@ -209,6 +224,9 @@ class AscendQwen4ExpModel(upstream_model.Qwen4ExpModel):
                 {**intermediate_tensors.tensors, "hidden_states": sp_shard(hidden_states)}
             )
 
+        # The worker opens the peer deferred-sum scope around the whole step:
+        # a single-token block TP partial is consumed by the following HC
+        # combine, which folds the peer sum into its own read.
         output = super().forward(
             input_ids,
             positions,
@@ -216,6 +234,9 @@ class AscendQwen4ExpModel(upstream_model.Qwen4ExpModel):
             inputs_embeds=inputs_embeds,
             **kwargs,
         )
+        # Rejoin the side stream that carries weight prefetches; graph capture
+        # rejects a captured region with an unjoined stream.
+        torch.ops.vllm.qwen4_exp_prefetch_join()
         if not pp_group.is_last_rank and self.use_hc_sequence_parallel:
             assert isinstance(output, IntermediateTensors)
             hidden_states = sp_all_gather(output["hidden_states"])

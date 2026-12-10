@@ -40,6 +40,9 @@ from vllm.v1.attention.backend import AttentionBackend, AttentionMetadata  # typ
 from vllm.v1.attention.backends.gdn_attn import GDNAttentionMetadata
 from vllm.v1.attention.backends.utils import PAD_SLOT_ID
 
+from vllm_ascend.ascend_config import get_ascend_config
+from vllm_ascend.ops.native_gdn_full_chain import initialize_native_gdn_full_chain, try_native_gdn_full_chain
+
 from vllm_ascend.attention.gdn_attn_builder import AscendGDNFusedAttentionBackend, AscendGDNPCPBackend
 from vllm_ascend.attention.gdn_recoverssm_metadata import AscendGDNRecoverSSMAttentionBackend
 from vllm_ascend.attention.utils import (
@@ -59,6 +62,7 @@ from vllm_ascend.ops.triton.gdn.gdn_recoverssm_verify import gdn_recoverssm_veri
 from vllm_ascend.ops.triton.mamba.causal_conv1d import causal_conv1d_update_varlen, extract_last_width
 from vllm_ascend.ops.triton.mamba.state_index import gather_ssm_states, scatter_ssm_states_
 from vllm_ascend.ops.triton.qwen4_exp.fused_gdn_prepare import fused_gdn_prepare, gdn_layer_norm_scatter_npu
+from vllm_ascend.ops.weight_prefetch import prefetch_weight
 from vllm_ascend.utils import npu_stream_switch
 
 _PACKED_CONV_WEIGHT_NAME = "ascend_conv1d_weight"
@@ -184,6 +188,10 @@ def initialize_packed_conv_weight(layer: nn.Module) -> None:
         result = process_weights_after_loading(*args, **kwargs)
         _pack_conv_weights(conv1d)
         _refresh_recurrent_gate_bias(layer)
+        initialize_native_gdn_full_chain(
+            layer, _get_packed_conv_weights(layer),
+            enabled=getattr(get_ascend_config(), "enable_native_single_token_gdn_full_chain", False) is True,
+        )
         return result
 
     quant_method.process_weights_after_loading = process_weights_and_pack
@@ -400,6 +408,10 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
         """Refresh the kernel-layout convolution parameter in place."""
         _pack_conv_weights(_get_base_conv1d(self))
         _refresh_recurrent_gate_bias(self)
+        initialize_native_gdn_full_chain(
+            self, _get_packed_conv_weights(self),
+            enabled=getattr(get_ascend_config(), "enable_native_single_token_gdn_full_chain", False) is True,
+        )
 
     # Cached fused-op availability probe result, shared across all layers so the
     # smoke call runs at most once per process.
@@ -575,6 +587,9 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
         if pcp_group is not None:
             hidden_states = torch.ops.vllm.pcp_gather_tokens(hidden_states, pcp_group.world_size, self.prefix)
         num_tokens = hidden_states.size(0)
+        if num_tokens == 1:
+            # Stage the output projection during the core attention.
+            prefetch_weight(getattr(self.out_proj, "weight", None), hidden_states)
         core_attn_out = None
         input_is_scatter_ordered = False
         packed_qkvz = None
@@ -711,6 +726,11 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
             out, _ = self.out_proj(core_attn_out)
             if pcp_group is not None:
                 out = torch.ops.vllm.pcp_scatter_tokens(out, pcp_group.world_size, self.prefix)
+        if getattr(self, "defer_out_proj_reduce", False) and not input_is_scatter_ordered and not use_combined_scatter:
+            # The linear skipped its TP SUM so a single-token block partial can
+            # be summed inside the HC combine that reads it. Any other shape
+            # reduces eagerly inside the op.
+            out = torch.ops.vllm.qwen4_exp_peer_block_all_reduce(out)
         if output is not None:
             output[: out.shape[0]] = out
         return out
@@ -725,6 +745,8 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
         norm_scatter_out: torch.Tensor | None = None,
         norm_scatter_idx: torch.Tensor | None = None,
         norm_scatter_mask: torch.Tensor | None = None,
+        *,
+        packed_projection: tuple[torch.Tensor, torch.Tensor] | None = None,
     ):
         """
         Core attention computation (called by custom op).
@@ -736,11 +758,16 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
             ensure_gdn_checkpoint_workspace(self, mixed_qkv)
 
         if attn_metadata is None:
+            # Profiling must retain the original packed output initialization.
+            if packed_projection is not None:
+                _materialize_packed_gdn(self, packed_projection, core_attn_out)
             # V1 profile run
             return
         head_sharded_pcp = hasattr(getattr(self, "out_proj", None), "pcp_group")
         if head_sharded_pcp and self.prefix not in attn_metadata:
             # MRV2 profiling may omit the recurrent layers from the metadata.
+            if packed_projection is not None:
+                _materialize_packed_gdn(self, packed_projection, core_attn_out)
             return
 
         # Layerwise KV pool hooks must stay inside the custom op body: the
@@ -786,6 +813,19 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
 
         # 1. Convolution sequence transformation
         conv_weights_T = _get_packed_conv_weights(self)
+        if try_native_gdn_full_chain(
+            self, attn_metadata, mixed_qkv, b, a, z, core_attn_out, conv_weights_T, recurrent_dt_bias,
+            fuse_recurrent=fuse_recurrent, norm_scatter_out=norm_scatter_out,
+        ):
+            maybe_save_kv_layer_to_connector(self.prefix, [])
+            return
+        if packed_projection is not None:
+            # Unsupported native metadata/layouts retain the original dense-row
+            # prepare and full output zeroing before any fallback state mutation.
+            mixed_qkv, z, b, a, _ = _materialize_packed_gdn(self, packed_projection, core_attn_out)
+            mixed_qkv = mixed_qkv[:num_actual_tokens]
+            b = b[:num_actual_tokens]
+            a = a[:num_actual_tokens]
         if has_spec_decode:
             if attn_metadata.num_prefills == 0 and attn_metadata.num_decodes == 0:
                 mixed_qkv_spec = mixed_qkv
@@ -1367,6 +1407,42 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
         maybe_save_kv_layer_to_connector(self.prefix, [])
 
 
+def _materialize_packed_gdn(layer, packed_projection, core_attn_out):
+    mixed_qkvz, mixed_ba = packed_projection
+    return fused_gdn_prepare(
+        mixed_qkvz, mixed_ba,
+        (layer.key_dim * 2 + layer.value_dim) // layer.tp_size,
+        layer.num_v_heads // layer.tp_size, layer.head_v_dim,
+        core_attn_out=core_attn_out,
+    )
+
+
+def _native_packed_gdn_views(layer, mixed_qkvz, mixed_ba):
+    """Single-row views only; metadata/state eligibility stays in the owner.
+
+    The new packed library owns idle zeroing. An explicitly selected legacy
+    library still needs the original prepare, including its zero-output write.
+    """
+    engine = getattr(layer, "_native_gdn_full_chain", None)
+    if getattr(engine, "supports_packed_projection_views", False) is not True:
+        return None
+    if (
+        (layer.key_dim * 2 + layer.value_dim) // layer.tp_size != 4096
+        or layer.num_v_heads // layer.tp_size != 16 or layer.head_v_dim != 128
+        or mixed_qkvz.shape != (1, 6144) or mixed_ba.shape != (1, 32)
+        or mixed_qkvz.dtype != torch.bfloat16 or mixed_ba.dtype != torch.bfloat16
+        or mixed_qkvz.device != mixed_ba.device
+        or mixed_qkvz.stride(1) != 1 or mixed_ba.stride(1) != 1
+    ):
+        return None
+    return (
+        mixed_qkvz[:, :4096],
+        mixed_qkvz[:, 4096:].view(1, 16, 128),
+        mixed_ba[:, :16],
+        mixed_ba[:, 16:],
+    )
+
+
 def qwen_gdn_attention_core_norm_with_output(
     mixed_qkv: torch.Tensor,
     b: torch.Tensor,
@@ -1445,15 +1521,15 @@ def qwen_gdn_packed_attention_core_norm_with_output(
     is_prefill: bool,
 ) -> None:
     layer = get_forward_context().no_compile_layers[layer_name]
-    qkv_width = (layer.key_dim * 2 + layer.value_dim) // layer.tp_size
-    mixed_qkv, z, b, a, _ = fused_gdn_prepare(
-        mixed_qkvz,
-        mixed_ba,
-        qkv_width,
-        layer.num_v_heads // layer.tp_size,
-        layer.head_v_dim,
-        core_attn_out=core_attn_out,
-    )
+    views = _native_packed_gdn_views(layer, mixed_qkvz, mixed_ba)
+    if views is not None:
+        mixed_qkv, z, b, a = views
+        layer._forward_core(
+            mixed_qkv, b, a, core_attn_out, z=z,
+            packed_projection=(mixed_qkvz, mixed_ba),
+        )
+        return
+    mixed_qkv, z, b, a, _ = _materialize_packed_gdn(layer, (mixed_qkvz, mixed_ba), core_attn_out)
     layer._forward_core(mixed_qkv, b, a, core_attn_out, z=z)
 
 

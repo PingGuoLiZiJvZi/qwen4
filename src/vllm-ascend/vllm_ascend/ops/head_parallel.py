@@ -178,7 +178,10 @@ class HeadParallelRowLinear(RowParallelLinear):
             output = self.pcp_group.all_reduce(output)
         if self.reduce_results:
             if self.tp_group.world_size > 1:
-                output = self.tp_group.all_reduce(output)
+                # A single-token block partial can be summed inside the HC
+                # combine that reads it; every other shape stays eager. The
+                # decision runs inside the op, not in this traced frame.
+                output = torch.ops.vllm.qwen4_exp_peer_block_all_reduce(output)
         if not self.return_bias:
             return output
         return output, self.bias if self.skip_bias_add else None

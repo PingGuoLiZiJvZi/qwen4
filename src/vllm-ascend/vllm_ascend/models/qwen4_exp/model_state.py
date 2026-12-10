@@ -55,6 +55,11 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
         from vllm_ascend.ascend_config import get_ascend_config
         from vllm_ascend.utils import embedding_tp_enable
 
+        if self.uses_ngram_embedding and get_ascend_config().enable_single_token_ngram_prepare:
+            from vllm_ascend.ops.single_token_ngram import initialize_single_token_ngram
+
+            initialize_single_token_ngram(device)
+
         self._decode_metadata_graph = None
         if (
             getattr(get_ascend_config(), "enable_single_token_metadata_graph", False)
@@ -140,7 +145,7 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
         positions = model_inputs.get("positions", input_batch.positions)
         self.qsa_prepared_input_adapter.prepare_positions(positions, input_batch.num_tokens_after_padding)
         if getattr(self, "_remote_ple_layers", ()):
-            from vllm.models.qwen4_exp.common.ops.ple import ple_ngram_ids
+            from .ple import _ple_ngram_ids_ascend as ple_ngram_ids
 
             for layer in self._remote_ple_layers:
                 if input_batch.num_reqs == 0:

@@ -7,6 +7,8 @@ from __future__ import annotations
 import torch
 from vllm.triton_utils import HAS_TRITON, tl, triton
 
+from vllm_ascend.ops.qwen4_decode_kernels import native_qsa_enabled
+
 _FUSED_INDEX_HEAD_DIM = 128
 _FUSED_ROPE_DIM = 64
 _FUSED_COMPRESS_RATIO = 4
@@ -458,6 +460,11 @@ def pack_qsa_group_indices_npu(
             num_warps=4,
         )
         return out
+    if native_qsa_enabled():
+        torch.ops.vllm.qwen4_decode_pack_out(
+            block_indices, query_positions, sequence_lengths, token_to_req, out, compress_ratio, token_topk
+        )
+        return out
     _pack_qsa_group_indices_kernel[(block_indices.shape[0],)](
         block_indices,
         query_positions,
@@ -549,6 +556,114 @@ def qsa_store_cache_rows(
         PAGE_SIZE=cache.shape[1],
         WIDTH=cache.shape[3],
         BLOCK_D=triton.next_power_of_2(cache.shape[3]),
+        USE_SOURCE_ROW_MAP=source_row_map is not None,
+        num_warps=4,
+    )
+
+
+@triton.jit
+def _store_qsa_rows_pair_kernel(
+    cache_a_ptr,
+    cache_b_ptr,
+    slots_ptr,
+    rows_a_ptr,
+    rows_b_ptr,
+    source_row_map_ptr,
+    stride_cache_block,
+    stride_cache_token,
+    stride_cache_dim,
+    stride_rows_a_row,
+    stride_rows_a_dim,
+    stride_rows_b_row,
+    stride_rows_b_dim,
+    num_rows,
+    num_source_rows,
+    num_blocks,
+    PAGE_SIZE: tl.constexpr,
+    WIDTH: tl.constexpr,
+    BLOCK_D: tl.constexpr,
+    USE_SOURCE_ROW_MAP: tl.constexpr,
+) -> None:
+    """Store one logical row into two caches that share slot and layout."""
+    row = tl.program_id(0)
+    dims = tl.arange(0, BLOCK_D)
+    slot = tl.load(slots_ptr + row)
+    source_row = row
+    if USE_SOURCE_ROW_MAP:
+        source_row = tl.load(source_row_map_ptr + row, mask=row < num_rows, other=0)
+    source_valid = (source_row >= 0) & (source_row < num_source_rows)
+    safe_source_row = tl.minimum(tl.maximum(source_row, 0), num_source_rows - 1).to(tl.int64)
+    cache_capacity = num_blocks * PAGE_SIZE
+    valid = (row < num_rows) & source_valid & (slot >= 0) & (slot < cache_capacity)
+    safe_slot = tl.minimum(tl.maximum(slot, 0), cache_capacity - 1).to(tl.int64)
+    offset = safe_slot // PAGE_SIZE * stride_cache_block + safe_slot % PAGE_SIZE * stride_cache_token
+    mask = valid & (dims < WIDTH)
+    values_a = tl.load(
+        rows_a_ptr + safe_source_row * stride_rows_a_row + dims * stride_rows_a_dim, mask=mask, other=0
+    )
+    tl.store(cache_a_ptr + offset + dims * stride_cache_dim, values_a, mask=mask)
+    values_b = tl.load(
+        rows_b_ptr + safe_source_row * stride_rows_b_row + dims * stride_rows_b_dim, mask=mask, other=0
+    )
+    tl.store(cache_b_ptr + offset + dims * stride_cache_dim, values_b, mask=mask)
+
+
+def qsa_store_cache_rows_pair(
+    cache_a: torch.Tensor,
+    cache_b: torch.Tensor,
+    slot_mapping: torch.Tensor,
+    rows_a: torch.Tensor,
+    rows_b: torch.Tensor,
+    source_row_map: torch.Tensor | None = None,
+) -> None:
+    """Store a key row and a value row that share slots in one launch."""
+    if cache_a.device.type != "npu" or not HAS_TRITON:
+        raise RuntimeError("QSA NPU cache stores require Triton")
+    if cache_a.ndim != 4 or cache_a.shape[2] != 1 or cache_b.shape != cache_a.shape:
+        raise ValueError("QSA paired caches must share [pages, page_size, 1, width]")
+    if not all(cache_a.shape):
+        raise ValueError("QSA cache dimensions must be nonzero")
+    if any(cache_a.stride(i) != cache_b.stride(i) for i in range(4)):
+        raise ValueError("QSA paired caches must share strides")
+    if rows_a.ndim == 3:
+        rows_a = rows_a[:, 0]
+    if rows_b.ndim == 3:
+        rows_b = rows_b[:, 0]
+    if rows_a.ndim != 2 or rows_b.ndim != 2:
+        raise ValueError("QSA paired rows must be two-dimensional")
+    if rows_a.shape[1] != cache_a.shape[3] or rows_b.shape[1] != cache_a.shape[3]:
+        raise ValueError("QSA paired rows have an incompatible width")
+    slot_mapping = slot_mapping.reshape(-1)
+    source_row_map, num_updates = _prepare_qsa_store_source_row_map(
+        source_row_map,
+        logical_rows=slot_mapping.shape[0],
+        source_rows=min(rows_a.shape[0], rows_b.shape[0]),
+        device=rows_a.device,
+    )
+    slot_mapping = slot_mapping[:num_updates]
+    if not num_updates:
+        return
+    source_row_map_arg = slot_mapping if source_row_map is None else source_row_map
+    _store_qsa_rows_pair_kernel[(num_updates,)](
+        cache_a,
+        cache_b,
+        slot_mapping,
+        rows_a,
+        rows_b,
+        source_row_map_arg,
+        cache_a.stride(0),
+        cache_a.stride(1),
+        cache_a.stride(3),
+        rows_a.stride(0),
+        rows_a.stride(1),
+        rows_b.stride(0),
+        rows_b.stride(1),
+        num_updates,
+        min(rows_a.shape[0], rows_b.shape[0]),
+        cache_a.shape[0],
+        PAGE_SIZE=cache_a.shape[1],
+        WIDTH=cache_a.shape[3],
+        BLOCK_D=triton.next_power_of_2(cache_a.shape[3]),
         USE_SOURCE_ROW_MAP=source_row_map is not None,
         num_warps=4,
     )
@@ -1647,6 +1762,7 @@ __all__ = [
     "qsa_compress_groups_with_ratio",
     "qsa_compress_norm_mrope_store",
     "qsa_store_cache_rows",
+    "qsa_store_cache_rows_pair",
     "qsa_store_key_position_rows",
     "qsa_store_packed_key_position_rows",
     "qsa_store_kv_rows",

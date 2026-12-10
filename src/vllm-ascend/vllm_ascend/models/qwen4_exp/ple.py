@@ -42,6 +42,34 @@ from vllm_ascend.ops.triton_ple import (
 )
 
 
+
+def _ple_ngram_ids_ascend(
+    input_ids: torch.Tensor,
+    query_start_loc: torch.Tensor,
+    ngram_context: torch.Tensor,
+    layer_multipliers: torch.Tensor,
+    ngram_heads_vocab_sizes: torch.Tensor,
+    ngram_heads_offsets: torch.Tensor,
+    eos_token_id: int,
+    heads_per_ngram: int,
+    output: torch.Tensor | None = None,
+) -> torch.Tensor:
+    # The AMD layer calls this model-local binding inside its existing opaque
+    # qwen4_exp_amd_ple_ngram_ids op. ctypes never enters Dynamo tracing.
+    from vllm.models.qwen4_exp.common.ops.ple import ple_ngram_ids as original
+    from vllm_ascend.ops.single_token_ngram import maybe_native_ngram_ids, native_ngram_enabled
+
+    if native_ngram_enabled():
+        if output is None:
+            output=torch.empty((input_ids.numel(),ngram_context.shape[1]*heads_per_ngram),
+                               device=input_ids.device,dtype=torch.int64)
+        if maybe_native_ngram_ids(input_ids,query_start_loc,ngram_context,layer_multipliers,
+                                  ngram_heads_vocab_sizes,ngram_heads_offsets,output,eos_token_id,heads_per_ngram):
+            return output
+    return original(input_ids,query_start_loc,ngram_context,layer_multipliers,
+                    ngram_heads_vocab_sizes,ngram_heads_offsets,eos_token_id,heads_per_ngram,output=output)
+
+
 def _ple_conv_ascend(*args: Any, mode: Literal["decode", "spec", "prefill"], **kwargs: Any) -> None:
     if mode == "prefill":
         ple_conv_prefill(*args, **kwargs)
@@ -377,6 +405,7 @@ def patch_upstream_ple_short_conv() -> None:
     # The AMD PLE class binds this function at module import time.  Replace
     # only that model-local binding; other platforms keep the upstream kernel.
     upstream_ple_layer.ple_conv = _ple_conv_ascend
+    upstream_ple_layer.ple_ngram_ids = _ple_ngram_ids_ascend
 
     original_attr = "_ascend_original_short_conv"
     if not hasattr(Qwen4ExpPLELayer, original_attr):

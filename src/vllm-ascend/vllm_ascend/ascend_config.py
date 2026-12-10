@@ -663,8 +663,14 @@ class AscendConfig:
 
     # ---- user-input switches: bool/int/list/str, auto type validation ----
     enable_cpu_binding: bool = True
+    # Optional upstream-compatible static heap freeze after final worker warmup.
+    enable_worker_final_gc_freeze: bool = False
     # Opt-in local TP=2 small BF16 SUM, using IPC Notify handshakes.
     enable_peer_all_reduce: bool = False
+    # Prefetch the next dense weight into L2 during the preceding small kernels.
+    enable_weight_prefetch: bool = False
+    # Use the measured fixed HC up W.T.NZ cache; ND prefill weights stay intact.
+    enable_hc_up_transposed_nz: bool = False
     # Vector GEMV for measured BF16 single-token MoE down projections.
     enable_small_batch_gmm: bool = False
     # Direct local expert access, avoiding single-token routing/permutation.
@@ -673,6 +679,20 @@ class AscendConfig:
     enable_contiguous_k_moe: bool = False
     # Native Cube GEMV for eligible contiguous-K single-token local experts.
     enable_cube_moe: bool = False
+    # Jointly schedule the eligible local routed and TP-sharded shared MLPs.
+    enable_joint_single_token_moe: bool = False
+    # Native joint routed combine + shared BF16 gate/tail, before the original TP SUM.
+    enable_native_single_token_moe_tail_fusion: bool = False
+    # Fixed native BF16 down GEMV inside eligible joint single-token MoE.
+    enable_single_token_moe_down_gemv: bool = False
+    # Fixed native BF16 gate/up GEMV, independent from the raw down switch.
+    enable_single_token_moe_gate_gemv: bool = False
+    # Fixed ordinary single-request/token RoPE preparation; retain original layout.
+    enable_single_token_rope_prepare: bool = False
+    # Fixed BF16 live one-token GDN conv/recurrent/norm; retain other paths.
+    enable_native_single_token_gdn_full_chain: bool = False
+    # Exact ordinary one-token PLE context and INT64 hash preparation on B4.
+    enable_single_token_ngram_prepare: bool = False
     # Additional NZ preparation for measured BF16 (input, output) dense shapes.
     bf16_dense_nz_shapes: list[tuple[int, int]] = Field(default_factory=list)
 
@@ -686,8 +706,24 @@ class AscendConfig:
     enable_shared_expert_gate_fusion: bool = False
     # Reuse each paged BF16 key across four QSA decode indexer heads.
     enable_single_token_indexer: bool = False
+    # AOT BF16 QSA pack, scoring and exact norm+MRoPE on measured decode shapes.
+    enable_native_qsa: bool = False
+    # Main Q/K preparation; independent from indexer QSA and GBSA.
+    enable_native_qsa_main: bool = False
+    # Fixed BF16 M1 native score selection/pack/request-layout GBSA rows.
+    enable_native_qsa_selection: bool = False
+    # Fixed-shape BF16 GBSA with dynamic provider metadata and batched FD combine.
+    enable_native_gbsa: bool = False
+    # Original-provider-owned schedules only; no template bank or LI changes.
+    enable_provider_owned_gbsa_schedule: bool = False
+    # Fixed BF16 M1 K2048 N6144 projection; other shapes retain the original path.
+    enable_single_token_dense_gemv: bool = False
+    # Balanced 20-Cube, K96 BF16 single-row 2048->6144; existing NZ weight only.
+    enable_single_token_balanced_dense_gemv: bool = False
     # Capture complete ordinary single-request decode metadata preparation.
     enable_single_token_metadata_graph: bool = False
+    # Exact native integer metadata for the ordinary one-token QSA builder.
+    enable_native_single_token_qsa_metadata: bool = False
     # Capture single-token text embedding preparation, including TP reduction.
     enable_embedding_graph: bool = False
     shared_engram: SharedEngramConfig | None = None

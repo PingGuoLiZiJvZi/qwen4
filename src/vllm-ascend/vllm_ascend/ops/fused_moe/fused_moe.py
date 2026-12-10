@@ -193,6 +193,11 @@ class AscendMoERunner(MoERunner):  # type: ignore[no-redef]
             # layer is the only module the quant methods
             # (``get_fused_mc2_weights``) and the MegaMoe communicator see.
             self.routed_experts.ascend_megamoe_shared_fusion = self.ascend_shared_experts.megamoe_shared_fusion()
+            if self._shared_gate_add_enabled:
+                self.ascend_shared_experts.prepare_joint_single_token_weights()
+            self.routed_experts._ascend_joint_single_token_moe_eligible = (
+                self.ascend_shared_experts.joint_single_token_moe
+            )
             if (
                 self._can_overlap_sp_shared_with(self.routed_input_transform)
                 or self.ascend_shared_experts.parallel_mode() is SharedExpertParallelMode.FINE_GRAINED_TENSOR_PARALLEL
@@ -717,10 +722,21 @@ class AscendMoERunner(MoERunner):  # type: ignore[no-redef]
                     router_logits,
                 )
             )
+            joint_kwargs = {}
+            if (
+                self._shared_gate_add_enabled
+                and self.ascend_shared_experts.joint_single_token_moe is True
+                and submitted_gate_up is None
+            ):
+                joint_kwargs = {
+                    "joint_shared_experts": self.ascend_shared_experts,
+                    "joint_shared_input": shared_hidden_states,
+                }
             routed_out, milestones = self.routed_experts.forward_impl(
                 hidden_states=hidden_states,
                 router_logits=router_logits,
                 input_ids=input_ids,
+                **joint_kwargs,
             )
             assert isinstance(milestones, RoutedMoEMilestones)
             milestones.shared_input_ready = shared_input_ready
@@ -757,6 +773,17 @@ class AscendMoERunner(MoERunner):  # type: ignore[no-redef]
                 # is already contained in routed_out. Skip the standalone
                 # forward to avoid computing it twice.
                 shared_out = None
+            elif getattr(milestones, "joint_tail_payload", None) is not None:
+                # Same shared consumer position; no TP/scale/transform moved.
+                shared_out = self.ascend_shared_experts.consume_joint_tail(
+                    shared_hidden_states, milestones.joint_tail_payload
+                )
+            elif getattr(milestones, "joint_shared_out", None) is not None:
+                # Routed finalize and the existing gate/tail keep all original
+                # BF16 boundaries and the runner's final TP reduction position.
+                shared_out = self.ascend_shared_experts._apply_output_gate(
+                    shared_hidden_states, milestones.joint_shared_out, routed_output=(routed_out, None)
+                )
             elif submitted_gate_up is None:
                 shared_out = self.ascend_shared_experts.forward(
                     prepared_shared_input,

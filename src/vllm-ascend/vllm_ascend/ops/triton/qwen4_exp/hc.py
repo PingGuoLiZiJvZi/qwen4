@@ -15,6 +15,7 @@ from vllm.triton_utils import tl, triton
 from vllm.utils.torch_utils import direct_register_custom_op
 
 from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_hardware_profile
+from vllm_ascend.distributed.device_communicators import peer_pending
 
 _HC_COMBINE_FINAL_BLOCK_SIZE = 1024
 
@@ -440,6 +441,7 @@ def _hc_combine(
     hc_count: int,
 ) -> torch.Tensor:
     hc_count = int(hc_count)
+    peer_pending.materialize_pending(block_output)
     rows, group_dim = _validate_combine_inputs(residual, block_output, injection_logits, hc_count)
     output = residual.new_empty(residual.shape)
     block_size = 512
@@ -648,6 +650,7 @@ def _hc_combine_final(
     hc_count: int,
 ) -> torch.Tensor:
     hc_count = int(hc_count)
+    peer_pending.materialize_pending(block_output)
     if block_output.device != residual.device or (injection is not None and injection.device != residual.device):
         raise ValueError("HC combine inputs must be on the same NPU device")
     rows, group_dim, block_rows = _validate_combine_final_inputs(residual, block_output, injection, hc_count)
@@ -796,6 +799,66 @@ def _hc_combine_norm_kernel(
     )
 
 
+@triton.jit(do_not_specialize=["local_ptr", "remote_ptr"])
+def _hc_combine_norm_peer_kernel(
+    residual_ptr,
+    local_ptr,
+    remote_ptr,
+    injection_ptr,
+    weight_ptr,
+    combined_ptr,
+    normalized_ptr,
+    stride_residual_row,
+    stride_injection_row,
+    stride_combined_row,
+    stride_normalized_row,
+    GROUP_DIM: tl.constexpr,
+    HC_COUNT: tl.constexpr,
+    HAS_INJECTION: tl.constexpr,
+    WEIGHT_SHARED: tl.constexpr,
+    BLOCK_SIZE: tl.constexpr,
+    EPS: tl.constexpr,
+    FINAL_INJECTION: tl.constexpr,
+) -> None:
+    """Combine with the two-rank TP partial reduced in the reader.
+
+    The peer pair holds BF16 partials; the add stays in FP32 and is rounded
+    to BF16 before the combine, matching the separate publish/sum kernels.
+    """
+    local_ptr = local_ptr.to(tl.pointer_type(tl.bfloat16))
+    remote_ptr = remote_ptr.to(tl.pointer_type(tl.bfloat16))
+    program = tl.program_id(0)
+    row = program // HC_COUNT
+    stream = program % HC_COUNT
+    inner_offsets = tl.arange(0, BLOCK_SIZE)
+    mask = inner_offsets < GROUP_DIM
+    offsets = stream * GROUP_DIM + inner_offsets
+    weight_offsets = inner_offsets if WEIGHT_SHARED else offsets
+
+    residual = tl.load(residual_ptr + row * stride_residual_row + offsets, mask=mask, other=0.0).to(tl.float32)
+    local_values = tl.load(local_ptr + inner_offsets, mask=mask, other=0.0).to(tl.float32)
+    remote_values = tl.load(remote_ptr + inner_offsets, mask=mask, other=0.0).to(tl.float32)
+    block_output = (local_values + remote_values).to(tl.bfloat16).to(tl.float32)
+    if HAS_INJECTION:
+        injection = tl.load(injection_ptr + row * stride_injection_row + stream).to(tl.float32)
+        if FINAL_INJECTION:
+            block_output *= injection
+        else:
+            block_output *= 2.0 * tl.sigmoid(injection / HC_COUNT)
+
+    combined = (residual + block_output).to(combined_ptr.dtype.element_ty)
+    tl.store(combined_ptr + row * stride_combined_row + offsets, combined, mask=mask)
+    combined_fp32 = combined.to(tl.float32)
+    reciprocal_rms = tl.rsqrt(tl.sum(combined_fp32 * combined_fp32) / GROUP_DIM + EPS)
+    weights = tl.load(weight_ptr + weight_offsets, mask=mask, other=0.0)
+    normalized = combined_fp32 * reciprocal_rms
+    if FINAL_INJECTION:
+        normalized *= 1.0 + weights.to(tl.float32)
+    else:
+        normalized += normalized * weights.to(tl.float32)
+    tl.store(normalized_ptr + row * stride_normalized_row + offsets, normalized, mask=mask)
+
+
 @triton.jit
 def _hc_store_segmented_norm(
     values,
@@ -902,6 +965,7 @@ def _hc_combine_norm_impl(
     *,
     final_injection: bool,
     streams_per_program: int = 0,
+    peer_pair: tuple[int, int] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     hc_count = int(hc_count)
     eps = float(eps)
@@ -923,6 +987,30 @@ def _hc_combine_norm_impl(
         raise ValueError(f"expected {group_dim} or {residual_dim} norm weights, got {norm_weight_numel}")
     combined = residual.new_empty(residual.shape)
     normalized = residual.new_empty(residual.shape)
+    if peer_pair is not None:
+        if rows and group_dim:
+            _hc_combine_norm_peer_kernel[(rows * hc_count,)](
+                residual,
+                peer_pair[0],
+                peer_pair[1],
+                residual if injection is None else injection,
+                norm_weight,
+                combined,
+                normalized,
+                residual.stride(0),
+                0 if injection is None else injection.stride(0),
+                combined.stride(0),
+                normalized.stride(0),
+                GROUP_DIM=group_dim,
+                HC_COUNT=hc_count,
+                HAS_INJECTION=injection is not None,
+                WEIGHT_SHARED=norm_weight_numel == group_dim,
+                BLOCK_SIZE=triton.next_power_of_2(group_dim),
+                EPS=eps,
+                FINAL_INJECTION=final_injection,
+                enable_fp_fusion=False,
+            )
+        return combined, normalized
     if rows and group_dim and streams_per_program and hc_count <= 8 and group_dim <= 4096:
         full = 1 << (group_dim.bit_length() - 1)
         remainder = group_dim - full
@@ -976,6 +1064,35 @@ def _hc_combine_norm_impl(
     return combined, normalized
 
 
+def warm_peer_combine(residual_width: int, hc_count: int, eps: float) -> None:
+    """Compile peer-pair combine variants outside graph capture.
+
+    The fused reader appears first inside the captured decode graph, where a
+    Triton JIT compile is not allowed, so compile every variant here.
+    """
+    if not torch.npu.is_available():
+        return
+    device = torch.npu.current_device()
+    block_width = residual_width // hc_count
+    residual = torch.zeros((1, residual_width), dtype=torch.bfloat16, device=device)
+    block = torch.zeros((1, block_width), dtype=torch.bfloat16, device=device)
+    injection = torch.zeros((1, hc_count), dtype=torch.bfloat16, device=device)
+    pair = (block.data_ptr(), block.data_ptr())
+    for weight_width in (block_width, residual_width):
+        weight = torch.ones((weight_width,), dtype=torch.float32, device=device)
+        for with_injection in (False, True):
+            _hc_combine_norm_impl(
+                residual,
+                block,
+                injection if with_injection else None,
+                weight,
+                eps,
+                hc_count,
+                final_injection=True,
+                peer_pair=pair,
+            )
+
+
 def _hc_combine_norm(
     residual: torch.Tensor,
     block_output: torch.Tensor,
@@ -984,6 +1101,7 @@ def _hc_combine_norm(
     eps: float,
     hc_count: int,
 ) -> tuple[torch.Tensor, torch.Tensor]:
+    peer_pending.materialize_pending(block_output)
     return _hc_combine_norm_impl(
         residual, block_output, injection_logits, norm_weight, eps, hc_count, final_injection=False
     )
@@ -996,9 +1114,14 @@ def _hc_combine_final_norm(
     norm_weight: torch.Tensor,
     eps: float,
     hc_count: int,
+    *,
+    peer_pair: tuple[int, int] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Experimental fusion for TextGR's already-activated injection weights."""
-    return _hc_combine_norm_impl(residual, block_output, injection, norm_weight, eps, hc_count, final_injection=True)
+    return _hc_combine_norm_impl(
+        residual, block_output, injection, norm_weight, eps, hc_count,
+        final_injection=True, peer_pair=peer_pair,
+    )
 
 
 def _hc_combine_final_norm_segmented(
