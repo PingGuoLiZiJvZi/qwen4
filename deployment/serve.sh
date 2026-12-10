@@ -5,7 +5,7 @@ if [[ "${QWEN4_DEV:-0}" == 1 ]]; then
   python3 -c 'import vllm,vllm_ascend; print("Development source:",vllm.__file__,vllm_ascend.__file__,flush=True); assert vllm.__file__.startswith("/workspace/src/") and vllm_ascend.__file__.startswith("/workspace/src/")'
 fi
 export HCCL_BUFFSIZE=512
-export HCCL_OP_EXPANSION_MODE=AIV
+export HCCL_OP_EXPANSION_MODE="${HCCL_OP_EXPANSION_MODE:-HOST_TS}"
 export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 OMP_PROC_BIND=false
 export VLLM_ENGINE_READY_TIMEOUT_S=2400 VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=3000

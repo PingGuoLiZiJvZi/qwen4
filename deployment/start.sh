@@ -8,8 +8,12 @@ image=qwen4-ascend:baseline
 dev_flags=()
 if [[ "${QWEN4_DEV:-0}" == 1 ]]; then
   [[ -d src/vllm/vllm && -d src/vllm-ascend/vllm_ascend ]] || { echo 'Run ./qwen4.sh source first' >&2; exit 1; }
+  compilation_identity=source
   dev_flags=(-v /home/apo/qwen4/src:/workspace/src -e QWEN4_DEV=1)
+else
+  compilation_identity="$(sudo -n docker image inspect "$image" --format '{{.Id}}')"
 fi
+COMPILATION_CONFIG="$(python3 ./deployment/compilation-cache.py "${COMPILATION_CONFIG:-}" "$compilation_identity" "$@")"
 mkdir -p deployment/cache
 exec sudo -n docker run -d \
   --name qwen4-bf16-tp2 "${dev_flags[@]}" \
@@ -28,6 +32,8 @@ exec sudo -n docker run -d \
   -e TRITON_CACHE_DIR=/root/.cache/triton \
   -e MAX_MODEL_LEN="${MAX_MODEL_LEN:-32768}" \
   -e MAX_NUM_SEQS="${MAX_NUM_SEQS:-4}" \
+  -e HCCL_OP_EXPANSION_MODE="${HCCL_OP_EXPANSION_MODE:-HOST_TS}" \
+  -e TASK_QUEUE_ENABLE="${TASK_QUEUE_ENABLE:-1}" \
   -e ADDITIONAL_CONFIG="${ADDITIONAL_CONFIG:-}" \
   -e COMPILATION_CONFIG="${COMPILATION_CONFIG:-}" \
   -e PROFILER_CONFIG="${PROFILER_CONFIG:-}" \

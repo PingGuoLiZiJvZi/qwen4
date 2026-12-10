@@ -4,6 +4,10 @@
 
 接口：`http://127.0.0.1:8000/v1`。容器名：`qwen4-bf16-tp2`。
 
+完整方案与证据汇总见 [吞吐优化方案与Profile报告](吞吐优化方案与Profile报告.md)：当前保留实现、历史最佳单次短测、两卡decode时间组成、有效计算强度/HBM/流水计数、失败方案和复现入口。该报告整理已有数据，未恢复已暂停的性能实验。
+
+当前开发候选短测（4096输入/256输出）为 **106.75tps**，输出与基线一致；与r30单次106.92接近，尚未证明稳定整网提速。最后完整4096/4096仍为 **51.85tps**。最新 [r31记录](deployment/optimization/r31-projection-layout/结果.md)：按三个实际形状预打包BF16 dense NZ，投影任务和减少约0.075–0.092ms/token；整卡计算仍约8.14–8.19ms。原生Cube MoE保留，200tps及TTFT88ms尚未达成，持续进度见 [STATUS](deployment/optimization/STATUS.md)。
+
 ## 命令入口
 
 在 `/home/apo/qwen4` 下运行：
@@ -23,9 +27,13 @@
 ./qwen4.sh profile start   # 为后续请求启用采集，按配置跳过/限制 step 数
 ./qwen4.sh profile stop    # 停止采集并导出时间线
 ./qwen4.sh profile decode  # 自动短预热、基准测量、稳定 decode 采集及解析
+./qwen4.sh profile memory  # 短请求decode期间采集两卡HBM/LLC系统计数
+./qwen4.sh profile python  # decode首token后采集两worker的Python栈，默认2秒，无需重启
 ```
 
 `start`、`dev` 都会创建容器；已有同名容器时需要先 `stop`、`remove`，再选择启动方式。基线和开发模式共用 NPU 10、11，不能同时运行。纯 Python 改动通常需要重启服务；编译算子修改需要重新编译。
+
+启动入口会在`config.env`的编译缓存目录下自动选择子目录：`dev`按两份Python包源码、Ascend包顶层本地算子`.so`及启动配置的内容生成指纹，`start`按实际镜像ID及启动配置生成指纹。源码、这些本地库或配置变化会使用新的编译缓存，未改变时复用；基线与开发图缓存互不混用。这样可避免重编译后继续读出旧执行图。
 
 ## 配置与修改入口
 
@@ -48,6 +56,8 @@
 - `src/vllm-ascend/vllm_ascend/models/qwen4_exp/qsa.py`：QSA 注意力。
 - `src/vllm-ascend/vllm_ascend/models/qwen4_exp/ple_embedding.py`：Engram/PLE 主机表及访问。
 - `src/vllm-ascend/vllm_ascend/ops/triton/qwen4_exp/`：Qwen4 Triton 算子。
+- `src/vllm-ascend/csrc/direct_expert_gemv/`：单token原生Cube专家GEMV；`enable_cube_moe`默认关闭，当前dev开启，沿用`./qwen4.sh rebuild`编译。Python入口为`vllm_ascend/ops/direct_expert_gemv.py`。
+- `src/vllm-ascend/vllm_ascend/ops/linear.py`：dense权重加载布局；`bf16_dense_nz_shapes`默认空，当前dev选择`[[2048,2048],[256,2048],[2048,640]]`（输入宽度、输出宽度）。不改变三维MoE布局；修改配置后重新创建dev容器。
 - `src/vllm-ascend/vllm_ascend/worker/v2/`：Ascend 模型执行。
 
 ## test：测试次数和统计口径
@@ -93,6 +103,12 @@ PROFILER_CONFIG='{"profiler":"torch","torch_profiler_dir":"/deployment/profiles/
 
 `decode` 完成后自动在运行容器中离线解析。可用 `./qwen4.sh profile analyse [前缀]` 重解析；不指定前缀时读取最新采集的manifest。
 
+`./qwen4.sh profile memory --seconds 2`使用运行容器中的`msprof`采集逻辑卡0/1（物理10/11）的系统级HBM/LLC计数，100Hz，默认2秒，允许1–5秒。先短预热，再发送4096输入的单请求，收到首token后启动采集；输出长度为`max(512, (seconds+1)*256)`，不跑4096输出全长测试。等待其他profile结束后运行。结果在`deployment/profiles/memory-*/`，含collector日志、客户端token墙钟时间和工具自动解析数据；分析时只取落在实际decode区间内的样本，不能把请求计时当未采样吞吐。
+
+`./qwen4.sh profile python --seconds 2`在4096输入的短decode收到首token后，对两个运行中的TP worker做100Hz、非阻塞的Python栈采样，无需重启。默认16输出预热、480输出采样请求，允许1–5秒；不与NPU profiler并发。工具固定为py-spy 0.4.1，首次安装：`python3 -m pip install --target deployment/tools/python-profile -r deployment/tools/python-profile-requirements.txt`。结果在`deployment/profiles/python-*/`，含两worker的speedscope JSON、日志、客户端token时间和自动生成的`python-summary.json`。本机ARM工具仅采Python栈；非阻塞读取失败的样本会丢弃，汇总只统计有效主线程样本，不能把比例当CPU/设备绝对时间，也不能累加嵌套inclusive占比。请求计时受采样影响，不作为正常吞吐。
+
+采集后自动调用`deployment/analyze_hbm.py`，按每卡所有HBM通道积分并输出`hbm-summary.json`，修剪采样边界，只统计实际decode区间。首次约4K上下文实测每卡3.868/3.857GB/token，整个decode窗口平均约303GB/s；有效数学FLOPs分子仍是估算，尚未严格证明1.05FLOPs/B。
+
 产物：
 - `deployment/profiles/<UTC时间>/client-results.json`：参数、未采集基准和采集请求的客户端计时。
 - `deployment/profiles/trace/`：各 TP rank 的 Ascend profiler 原始数据、算子统计和时间线。
@@ -109,7 +125,7 @@ PROFILER_CONFIG='{"profiler":"torch","torch_profiler_dir":"/deployment/profiles/
 
 本次 decode 分析见 [性能分析报告](deployment/profiles/分析报告.md)。已经解析的数据可通过 `python3 deployment/analyze_decode_profile.py` 重新汇总；该命令不发送推理请求。
 
-当前优化目标为 4096-in/4096-out、batch=1，decode 200 tokens/s，随后优化 TTFT 至接近 88 ms。`config.env` 的 `COMPILATION_CONFIG` 已设置 batch=1 的 `FULL_DECODE_ONLY` 图，正在验证；旧 eager 配置保存在 `deployment/optimization/r01-graph/`。
+当前优化目标为 4096-in/4096-out、batch=1，decode 200 tokens/s：计算预算5ms/token，传输、同步等其他开销目标全部隐藏；随后优化 TTFT 至接近 88 ms。`config.env` 的 `COMPILATION_CONFIG` 已设置 batch=1 的 `FULL_DECODE_ONLY` 图，正在验证；旧 eager 配置保存在 `deployment/optimization/r01-graph/`。
 
 首轮图执行优化已通过真实权重生成及 128-token greedy 与 eager 精确比对。4096/4096、batch=1、固定冷1热1的热请求实测 decode **51.446 tokens/s**，TTFT **866.28 ms**；结果见 `deployment/benchmarks/20261209T105827.163829Z.json`。目标 200 tokens/s / 88 ms 尚未达到，进度与后续热点见 `deployment/optimization/STATUS.md`。
 
@@ -130,3 +146,54 @@ r05已加入单token HC残差合并+归一化融合，以及一次kernel完成ng
 隔离算子实验入口为`deployment/optimization/run-ops.sh`，只使用本任务10/11设备，需先停止本任务服务释放设备，运行后按dev入口恢复；请勿与服务测试并发。此入口用于算子实验，不代替正式test。
 
 开发源码的单请求FULL decode已接入QSA metadata准备图缓存（r06候选）：原生LI/GBSA按当前设备长度运行，减少每token Python逐算子提交；输入地址或布局变化会重捕获，其他布局保留原路径。独立准备微基准约1.3ms→0.115ms；4096/256短测59.44tps、TTFT841.18ms，输出与基线相同。尚未对该候选跑4096输出长测，不能当成最终验收吞吐。
+
+r07移除QSA indexer强制Torch元数据路径，复用上游融合Triton kernel（Ascend下CUDA PDL分支被编译剪除）；单token RMSNorm+RoPE同时直接索引位置，消除外部clamp/gather。4096/256热短测 **69.37tps**、TTFT880.71ms，256输出ID与基线全部相同；同长度较r06高约16.7%。8步设备采样内部步间隔约14.85ms，计算约9.8–10.0ms、collective约3.6–3.9ms、未覆盖间隙约1.0–1.4ms，各rank分别统计。未跑新的4096输出长测，最后完整结果仍为r05的51.854tps。详见[本轮记录](deployment/optimization/r07-qsa-indexer/结果.md)。
+
+r08将`config.env`的`HCCL_OP_EXPANSION_MODE`设为`HOST_TS`，启动脚本永久传递该官方HCCL参数；修改后需重建容器生效。同机两卡4KB图内通信加缩放微测约18us，原AIV约46us。4096/256热短测 **78.56tps**、TTFT903.70ms，256输出ID与基线全部一致，较r07提高13.3%；尚未重跑4096输出长测。当前shared-expert多流仍关闭，下一组单独比较。详见[通信核查](deployment/optimization/r08-overlap/通信核查.md)及`result-summary.json`。
+
+r09让固定缓冲区QSA后端省略空图参数更新及其update-stream等待，其他后端默认保留原流程。三项针对性单测通过；4096/256热短测 **83.69tps**、TTFT810.98ms，全部输出与基线一致。采样内部间隔约12.72–12.80ms，设备计算约9.9–10.0ms，仍无计算/通信重叠。另已验证CANN跨进程P2P映射与Vector核读取，但尚未实现或启用自定义all-reduce。详见[当前候选说明](deployment/optimization/r09-fixed-replay/实现说明.md)及`result-summary.json`。最后完整4096/4096结果仍为r05的51.854tps，200tps/88ms目标未达。
+
+r10将单row BF16的MoE尾部相加换为单Vector程序，保留其他形状/布局的Foreach回退。真实采样确认40次旧Foreach全部消失，新kernel合计约0.043ms/token，原来约0.49ms；设备计算约9.5ms/token。5项NPU测试通过，4096/256热短测84.59tps、TTFT841.76ms、全部输出ID一致，但与上一轮的短测差异较小，未证明稳定整网提速。当前使用独立`compile-r10-moe-tail`缓存；首次复用旧内层缓存未生效的结果已单独记录并排除。详见[本轮记录](deployment/optimization/r10-moe-tail/结果.md)。未做新的全长测试。
+
+
+r11的shared-expert多流对照形成约0.52–0.55ms计算重叠，但计算/collective重叠仍为0，未证明端到端收益，已关闭。恢复对照后4096/256短测约73.97tps；设备计算仍约9.5ms，下降主要体现为图外准备及跨rank等待，不能把历史84.59tps当当前稳定性能。r12关闭TorchNPU提交队列为73.46tps，没有收益，恢复默认`TASK_QUEUE_ENABLE=1`。启动入口支持该官方bootstrap参数，需要在导入TorchNPU前设置；正常使用保持默认。
+
+r13新增默认关闭的`ADDITIONAL_CONFIG.enable_peer_all_reduce`，用于同机TP=2、连续BF16小张量的无量化SUM（最多8192元素）。基于CANN IPC内存和发布/读完两次Notify握手，不使用缓存标志软件轮询；其他payload保持原路径。默认提交队列下4KB独立图微测约6.3–6.6us，对照HCCL约17.5us；7/2048/8192元素随机输入、更新后图重放均与HCCL精确一致。整网4096/256热短测78.43tps、TTFT856.48ms，全部输出一致；独立64输出基准80.28tps。4步采样确认每token的82次all-reduce均被替换；合并设备Notify等待后，两卡计算约9.68/9.55ms、通信约1.70/0.68ms、其余未覆盖间隙约1.33/2.47ms，仍几乎没有计算/通信重叠。未超过历史短测峰值84.59，未做新全长验收。当前dev显式开启该候选；config.env在镜像模式不添加源码专属字段，以兼容固定镜像schema。开关需重建服务生效，且不支持独立并发流上的collective调用；见[本轮记录](deployment/optimization/r13-peer-notify/结果.md)。
+
+
+r14新增默认关闭的`ADDITIONAL_CONFIG.enable_small_batch_gmm`，只选择无bias/LoRA/EP remap、全部专家本地的单token BF16 MoE down投影（8行、K256/N2048），其余保持native GMM。当前dev候选启用，固定镜像模式不添加新字段。第二次GMM的主存计数约8.59MB/次，有效强度约0.98FLOPs/B；Vector实现约14.2us，对照native设备约28.4us。将动态索引映射与SuperKernel拆分成本纳入后，完整MLP静态微测56.4→51.5us，微测不等同整网提速。数值、动态图更新和fallback检查已通过。整网4096/256热短测81.61tps、TTFT827.65ms，全部输出ID一致；独立64输出基准81.58tps。4步CPU+NPU采样确认每token40次新GEMV，两卡设备计算降至9.30/9.19ms，较r13减少约0.36–0.38ms；仍无明显计算/通信重叠。未超过历史84.59短测峰值，未跑新全长测试，5ms/200tps目标未达。见[本轮记录](deployment/optimization/r14-moe-gemv/结果.md)。
+
+
+r15将Qwen4单token embedding查表/掩码/TP通信捕获为准备图，默认关闭的`enable_embedding_graph`在当前dev启用；固定输入暂存避免地址改变时重捕获，权重地址改变则eager回退。另为采样增加设备温度分支，greedy跳过无用RNG/CDF；随机和cache语义保持。两卡动态输入/权重检查、旧采样器对照和4项针对性采样测试通过。4096/256热短测 **84.54tps、TTFT863.39ms**，全部输出ID一致；独立64输出基准83.71tps。4步采样确认embedding和82次peer/token均在图内，采样kernel合计约14–15us/token；设备计算仍约9.2ms，计算/通信重叠接近0。结果接近历史84.59短测，未认定稳定新纪录，也未跑新全长。图外准备与跨rank等待仍明显，详见[本轮记录](deployment/optimization/r15-embedding-sampling/结果.md)。
+
+
+r16恢复QSA模型中已有的GDN metadata组间复用：QSA明确声明其准备回调只依赖QSA所有者，未知回调仍保留完整map；GDN各组物理状态索引继续分别刷新。6项分组/阶段检查及32项重绑定对照通过。4步采样确认完整GDN准备从3次/token降为1次，并用1次批量graph-state更新followers。热4096/256分别 **85.53/87.82tps**，输出全同；独立64输出94.99tps不作为稳定吞吐。采样中rank0图外间隙约3.37→1.79ms、rank1peer等待3.39→1.83ms，设备计算仍约9.2ms、计算/通信几乎无重叠。未新跑全长，目标未达；详见[本轮记录](deployment/optimization/r16-host-preparation/结果.md)。
+
+r17 的 MoE gate/up + SwiGLU 融合候选未接入：包含 routing 和输出恢复的静态微测约58.40→70.58μs，普通 Vector gate/up 替换也未取得完整 pipeline 收益。短 MemoryAccess 采样发现融合 kernel 的 GM 读写约33.90MB，有效 GEMM 强度仅0.495FLOPs/B；普通 Vector gate/up 约17.08MB、0.982FLOPs/B。下一步应优先解决读取放大，不能以减少 kernel 数或抬高 padding FLOPs 判定收益；GM 口径不等于物理HBM流量。本轮生产源码/配置未变，原r16服务已恢复，16输出恢复检查与基线一致；没有追加整网性能或全长测试。详见[本轮记录](deployment/optimization/r17-moe-gate-swiglu/结果.md)。
+
+r18新增默认关闭的`ADDITIONAL_CONFIG.enable_single_token_moe`，当前dev候选开启。它仅在AllGather/EP=1、全部专家本地、单token/top8、H2048/I256且无bias/LoRA/EPLB/重映射/激活截断时，直接按专家ID读取输入和BF16权重，省去排序、输入复制和计数映射，并直接加权恢复输出。保留原生SwiGLU、BF16舍入、TP prepare/finalize和多流milestones；其余情况沿用原路径，包括已启用的small GMM。开关仅dev传入、固定镜像省略，修改后需重建容器。轮换全256专家的静态pipeline微测56.10→47.68μs；实际wrapper的gate/up与down有效GEMM/GM强度为0.983/0.979FLOPs/B，未出现上一轮读取放大（GM不等同物理HBM）。3项NPU检查和9项回退检查通过。4096/256热短测 **90.09tps、TTFT839.10ms**，输出IDs全同；独立64输出96.13tps不当作稳定吞吐。4步采样确认80次直接GEMV、40次加权恢复/token，旧topk映射消失；两卡计算约8.87/8.78ms，较r16减少0.37/0.47ms，计算/通信重叠仍近0。未做新的全长测试，200/88及5ms目标未达。详见[本轮记录](deployment/optimization/r18-single-token-moe/结果.md)。
+
+r19 的 HC 分块与 up+gate mix 融合微测均未超过原路径，保持 HC 生产源码不变。随后单独复测已有 `multistream_overlap_shared_expert=true` 与 r18 的 Vector MoE、peer 通信组合：热4096/256为89.77tps、输出全同，未优于r18的90.09；虽有约0.97–0.98ms跨stream计算重叠，gross任务总时长也增加约1ms，设备计算覆盖仍约8.8ms，计算/通信重叠仍近0。采样中80次SwiGLU合计约0.202→0.651ms，router/topk标签也变化；r20核查表明增量集中在shared辅助流，标签变化不足以证明全部静态执行丢失。多流已关闭，原r18容器/配置恢复且16输出检查一致；未新跑全长。下一步优先核查每条stream内部的静态执行，而非直接删除跨stream作用域保护。详见[本轮记录](deployment/optimization/r19-hc-up-mix/结果.md)。
+
+r20新增默认关闭的`enable_shared_expert_gate_fusion`，当前dev开启：把BF16单token共享gate点积、sigmoid、乘法和本地routed相加合成一个Vector kernel，保留三次BF16舍入和原final TP SUM。仅EP=DP=1、非SP、匹配TP partial且无scale/transform/hidden padding时选用；prefill/不支持的gate保持原生门控算术。完整shared MLP微测14.64→11.89μs，真实采样门控尾部约0.215→0.074ms/token，40次新kernel替代旧gate矩阵乘/门控/尾加，82次peer/token保持。热4096/256 **87.56tps、TTFT855.15ms**，IDs全同，未证明端到端提速；两卡计算约8.62/8.69ms，图外metadata仍明显，目标未达。25项CPU和2项NPU针对性检查通过，BF16归约按项目2^-6标准；无新全长测试。多流保持关闭。r19归因已校正：routed SwiGLU仍约2.53μs，增长集中辅助stream，单纯恢复SK没有整段收益。详见[本轮记录](deployment/optimization/r20-stream-static/结果.md)。
+
+
+r21融合单请求FULL decode的PLE metadata：一个Vector核直接更新图固定状态索引和初始状态标记，动态长度/物理槽逐步刷新，其他batch/prefill/PCP保持原builder。15项CPU、2项NPU检查通过，覆盖4K/8K页边界和graph动态换槽；原生builder微测1059.68→143.90μs，图内设备20.58→1.86μs。热4096/256 **99.11tps、TTFT930.55ms**，256IDs全同；较r20单次短测提高约13.2%，尚无全长验收。采样命中1次新kernel/token、metadata窗口38→24任务，两卡计算仍8.64/8.61ms、通信重叠近0。另4-step访存核查：HC down有效GEMM强度0.898 FLOPs/GM B（排除12行padding），router投影分量0.854、indexer QK分量约0.617；后两者不当完整算子精确FLOPs，GM不等于物理HBM。后续优先优化这些阶段，5ms/200tps/88ms目标未达。服务健康，当前缓存source-c729cd1c7afff221，详见[本轮记录](deployment/optimization/r21-ple-metadata/结果.md)。
+
+
+r22新增默认关闭的`enable_single_token_indexer`，当前dev开启：单请求BF16四个128维query head共用paged key，Vector评分后接原生top-k及已有宽/紧凑打包，动态长度/物理页仍走设备输入，保留最大长度32768，其余形状/PCP回退LI-v2。13项CPU及确认命中新wrapper的2项NPU检查通过；首次误走回退的检查已排除。热4096/256 **103.58tps、TTFT843.25ms**，256IDs全同，较r21单次短测高4.5%；无新全长。完整评分/top-k/内部Cast/打包GM约1.71→0.70MB/次，QK分量强度0.61→1.50 FLOPs/GM B；整段任务约0.359→0.331ms/token，INT64打包变慢抵消部分评分收益，不能把全部端到端差额归因于此。两卡计算仍约8.53ms、通信重叠近0。后试的40程序循环调度明显退化，提前INT32打包无可靠收益，均已撤回；原r22源码指纹c8d239f592d83b14/容器恢复、16输出检查一致、服务健康。1GiB流式读实测物理HBM约746GB/s，属已观察能力而非峰值上限；GM与物理流量仍分开。5ms/200tps/88ms目标未达，下一阶段重点比较MoE完整pipeline的连续K布局。详见[本轮记录](deployment/optimization/r22-indexer/结果.md)。
+
+
+r23新增默认关闭、当前dev开启的`enable_contiguous_k_moe`：保留原始物理NK专家权重，仅安装逻辑KN转置view，无第二份常驻拷贝，模型显存仍34.24GiB/卡。完整轮换微测47.43→40.73us；真实gate/up合计约1.123→0.875ms/token，down约0.60ms持平。但GM有效强度从0.981→0.936（gate/up）、0.974→0.958（down），不能称强度提高；两卡总计算仍8.47/8.42ms，通信重叠近0。独立物理HBM采样约3.86GB/token/卡、整段约370GB/s，不将GM/L2流量当HBM。7项CPU及1项NPU检查通过，热4096/256为99.36tps、TTFT883.10ms、输出全同，未优于上一轮单次103.58，不宣称整网提速。服务健康、缓存source-685a7c0d27286606；没有新全长测试，200tps/5ms/88ms目标仍未达。后续调整连续K分块以压低重复访问，详见[本轮记录](deployment/optimization/r23-moe-contiguous-k/结果.md)。
+
+
+r24在连续K路径上融合gate/up与SwiGLU，明确保留投影BF16舍入，其他布局仍原生激活；没有新开关或权重拷贝。完整轮换微测40.74→37.85us，但真实gate+activation只少约0.018/0.051ms/token，不能外推微测收益；40次独立SwiGLU被消除，共享专家40次保留。短GM采样未出现读取放大，gate+activation GEMM/GM强度约0.937→0.938，基本持平；强度更高但更慢的分块未采用。1项动态graph/重载NPU检查通过，热4096/256为98.36tps、TTFT912.33ms、输出全同，未证明整网提速。设备计算8.30/8.40ms、通信重叠近0；一次2秒Python栈仍显示metadata构建开销。服务健康，缓存source-fb0d516496010928。无新全长，200tps/5ms/88ms目标未达；下一步处理新indexer仍生成的原生LI调度及单token metadata。详见[本轮记录](deployment/optimization/r24-moe-k-tiles/结果.md)。
+
+
+r25减少QSA准备开销：新indexer不再获取无用原生LI调度，实际回退时仍按当前输入生成；严格单token builder省去CPU分类tensor，保留原设备metadata kernel和动态页表/长度；共享metadata的storage签名在单步内去重。49项不同CPU及2项NPU检查通过（一次补充CPU运行被停容器中断，已重跑，不计为通过）。builder微测主机提交+完成351→209us，设备时间基本不变。热4096/256 **105.79tps、TTFT865.65ms、256 IDs全同**，较r24单次98.36高7.55%，不是全长验收。4步确认LI Metadata 1→0，窗口24→23任务，设备计算仍8.24/8.30ms，通信重叠近0；没有新全长，200tps/5ms/88ms目标未达。服务健康、缓存source-4d77c6acaf11ad1d，详见[本轮记录](deployment/optimization/r25-decode-metadata/结果.md)。
+
+
+r26/r27的多流和控核候选未保留。当前版本完整局部链虽有多流收益，但整网热4096/256仅101.12tps，低于r25的105.79；约0.92ms跨stream重叠被额外任务耗时抵消。32/38个Vector program把单核共享激活从约12.5us缩至2.6us，完整链仍更慢；与shared提前执行组合也无收益。全部实验代码留在独立目录，生产源码未改、config逐字恢复，多流false。原r25容器/source-4d77c6acaf11ad1d已恢复、health200、16输出恢复检查一致，没有新热测/全长验收。证据见[r26](deployment/optimization/r26-shared-overlap/结果.md)、[r27](deployment/optimization/r27-vector-core-budget/结果.md)。下一步核查完整单token metadata准备图，200tps/5ms/88ms目标继续。
+
+
+r28新增默认关闭、dev开启的`enable_single_token_metadata_graph`，把普通单token PLE/GDN/QSA及GBSA调度准备合为一张图。保留当前GPU长度/物理页/slot更新、精确输入视图key、最多两张交替图；其他布局回退并失效host分类，无浮点数学变化。45项CPU及1项组合NPU检查通过，相关缓存扩展后针对性重跑通过。初版因无用idx_mapping每token换地址而持续回退，已从普通无spec路径key中移除并重建验证；真实使用的输入仍检查地址/shape/stride。最终热4096/256 **106.35tps、TTFT892.26ms、256 IDs全同**，仅较r25单次高0.52%，不宣称稳定整网提速。CPU栈prepare_attn样本明显减少，设备计算仍8.25–8.28ms、通信重叠近0；profile内部间隔约9.18ms不代替无采样吞吐。当前服务健康/source-2688197a4dc8140c，无layout-limit回退。没有新全长，200tps/5ms/88ms目标未达，详见[本轮记录](deployment/optimization/r28-metadata-graph/结果.md)。
