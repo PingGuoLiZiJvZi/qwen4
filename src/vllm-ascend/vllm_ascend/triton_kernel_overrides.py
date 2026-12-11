@@ -77,6 +77,7 @@ from collections.abc import Callable
 from typing import Any
 
 from vllm_ascend.logger import init_logger_ascend
+from vllm_ascend.ops.small_query_draft_gather import gather_draft_sampled
 from vllm_ascend.ops.triton.apply_grammar_bitmask import apply_grammar_bitmask_npu
 from vllm_ascend.ops.triton.fla.chunk import chunk_gated_delta_rule
 from vllm_ascend.ops.triton.kda.kda import (
@@ -179,6 +180,7 @@ TRITON_KERNEL_OVERRIDES: dict[str, Callable[..., Any]] = {
     # upstream get_num_nans.
     "vllm.v1.worker.gpu.metrics.logits.get_num_nans": get_num_nans,
     # ---- vllm.v1.worker.gpu.spec_decode ------------------------------------
+    "vllm.v1.worker.gpu.spec_decode.rejection_sampler.gather_draft_sampled": gather_draft_sampled,
     # rejection_sample is defined in rejection_sampler_utils; the
     # rejection_sampler module only from-imports it. One registration
     # covers both retired assignments.

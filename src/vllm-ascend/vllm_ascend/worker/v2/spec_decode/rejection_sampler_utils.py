@@ -394,8 +394,11 @@ def rejection_sample(
             "Block verification is incompatible with synthetic acceptance rates."
         )
 
+    enable_greedy_speculative_resampling = False
     if use_entropy_verify is None:
-        config = get_ascend_config().rejection_sampler_config
+        ascend_config = get_ascend_config()
+        config = ascend_config.rejection_sampler_config
+        enable_greedy_speculative_resampling = ascend_config.enable_greedy_speculative_resampling
         use_entropy_verify = config.enable_entropy_verify
         posterior_threshold = config.posterior_threshold
         posterior_alpha = config.posterior_alpha
@@ -614,5 +617,6 @@ def rejection_sample(
         has_draft_logits=has_draft_logits,
         cumulative_log_p=cumulative_log_p,
         use_block_verification=use_block_verification,
+        enable_greedy_speculative_resampling=enable_greedy_speculative_resampling,
     )
     return sampled, num_sampled

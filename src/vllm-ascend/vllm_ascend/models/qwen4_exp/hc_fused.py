@@ -114,6 +114,7 @@ def _textgr_mix_runtime(
     hc_count: int,
     lowrank: int,
     use_combine: bool,
+    enable_small_query_nz: bool,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Select decode kernels after symbolic prefill compilation, before capture.
 
@@ -121,7 +122,10 @@ def _textgr_mix_runtime(
     The custom-op boundary prevents a large prefill tracing shape from baking
     its kernel choice into the shared dynamic graph used for decode.
     """
-    if hidden_states.shape[0] == 1:
+    if hidden_states.shape[0] == 1 or (
+        enable_small_query_nz and hidden_states.shape == (3, 8192)
+        and hc_count == 4 and lowrank == 256 and up_nz.shape == (256, 8192)
+    ):
         normalized = _grouped_gemma_rmsnorm(hidden_states, gamma, eps, hc_count)
         mixed, injection = _textgr_decomposed_mix(
             normalized, down_nz, up_nz, lowrank, hc_count, use_combine,
@@ -152,6 +156,7 @@ def _textgr_mix_runtime_fake(
     hc_count: int,
     lowrank: int,
     use_combine: bool,
+    enable_small_query_nz: bool,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     return (
         hidden_states.new_empty((hidden_states.shape[0], hidden_states.shape[1] // hc_count)),
@@ -181,16 +186,25 @@ def _textgr_combine_mix_runtime(
     hc_count: int,
     lowrank: int,
     use_combine: bool,
+    enable_small_query_nz: bool,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Fuse decode residual writeback and norm after symbolic shape dispatch."""
-    if hidden_states.shape[0] == 1:
+    if hidden_states.shape[0] == 1 or (
+        enable_small_query_nz and hidden_states.shape == (3, 8192)
+        and hc_count == 4 and lowrank == 256 and up_nz.shape == (256, 8192)
+    ):
         down_w, up_w = (down_nd, up_nd) if _DECODE_HC_ND else (down_nz, up_nz)
-        # Stage the down-projection weight during the combine and peer wait.
-        prefetch_weight(down_w, block_output)
-        # A deferred TP partial is reduced inside the combine kernel.
+        peer_pair = None
+        if hidden_states.shape[0] == 1:
+            # Retain the existing single-row prefetch and peer-reader contract.
+            prefetch_weight(down_w, block_output)
+            peer_pair = peer_pending.take_pending(block_output)
+        else:
+            # The peer reader has no row stride. M3 consumes materialized data.
+            peer_pending.materialize_pending(block_output)
         combined, normalized = _hc_combine_final_norm(
             hidden_states, block_output, previous_injection, gamma, eps, hc_count,
-            peer_pair=peer_pending.take_pending(block_output),
+            peer_pair=peer_pair,
         )
         mixed, injection = _textgr_decomposed_mix(
             normalized, down_w, up_w, lowrank, hc_count, use_combine,
@@ -201,7 +215,8 @@ def _textgr_combine_mix_runtime(
     else:
         combined = combine_final(hidden_states, block_output, previous_injection, hc_count)
         mixed, injection = _textgr_mix_runtime(
-            combined, gamma, down_nd, up_nd, down_nz, up_nz, eps, hc_count, lowrank, use_combine
+            combined, gamma, down_nd, up_nd, down_nz, up_nz, eps, hc_count, lowrank, use_combine,
+            enable_small_query_nz,
         )
     return combined, mixed, injection
 
@@ -219,9 +234,11 @@ def _textgr_combine_mix_runtime_fake(
     hc_count: int,
     lowrank: int,
     use_combine: bool,
+    enable_small_query_nz: bool,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     mixed, injection = _textgr_mix_runtime_fake(
-        hidden_states, gamma, down_nd, up_nd, down_nz, up_nz, eps, hc_count, lowrank, use_combine
+        hidden_states, gamma, down_nd, up_nd, down_nz, up_nz, eps, hc_count, lowrank, use_combine,
+        enable_small_query_nz,
     )
     return hidden_states.new_empty(hidden_states.shape), mixed, injection
 
@@ -250,6 +267,10 @@ class AscendTextGatedResidual(GatedResidual):
         # Fixed for this owner's load/reload/capture lifetime, never a hot flag.
         self._textgr_up_transpose_enabled = (
             getattr(get_ascend_config(), "enable_hc_up_transposed_nz", False) is True
+        )
+        self._textgr_small_query_nz_enabled = (
+            getattr(get_ascend_config(), "enable_small_query_hc_nz", False) is True
+            and self._textgr_up_transpose_enabled
         )
         # Must be set before Linear post-load processing; the vendor ABI
         # consumes ND weights, not linear-layer NZ storage.
@@ -434,6 +455,7 @@ class AscendTextGatedResidual(GatedResidual):
                 hidden_states, self._textgr_gamma, self._merged_textgr_down(),
                 self._textgr_up, self._textgr_nz_down, self._textgr_nz_up,
                 self.config.rms_norm_eps, self.hc_count, self.config.hc_lowrank, self.use_combine,
+                self._textgr_small_query_nz_enabled,
             )
             return hidden_states, mixed, injection if self.use_combine else None
         down = self.input_mix_weight_down_block_inject if self.use_combine else self.input_mix_weight_down
@@ -470,6 +492,7 @@ class AscendTextGatedResidual(GatedResidual):
                 hidden_states, prev_block_output, prev_injection, self._textgr_gamma,
                 self._merged_textgr_down(), self._textgr_up, self._textgr_nz_down, self._textgr_nz_up,
                 self.config.rms_norm_eps, self.hc_count, self.config.hc_lowrank, self.use_combine,
+                self._textgr_small_query_nz_enabled,
             )
             return combined, mixed, injection if self.use_combine else None
         if self._can_mix_textgr_nz(hidden_states):

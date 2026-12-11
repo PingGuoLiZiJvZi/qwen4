@@ -38,6 +38,7 @@ def can_skip_qwen_cpu_length_sync(runner: Any) -> bool:
             AscendGDNHostMetadataBuilder,
         )
         from vllm_ascend.models.qwen4_exp import qsa as ascend_qsa
+        from vllm_ascend.models.qwen4_exp.indexer_metadata import AscendQSAIndexerMetadataBuilder
         from vllm_ascend.models.qwen4_exp.ple_metadata import AscendPLEBackend, AscendPLEMetadataBuilder
         from vllm_ascend.models.qwen4_exp.model_state import AscendQwen4ExpModelState
         from vllm_ascend.models.qwen4_exp.qsa import (
@@ -78,7 +79,7 @@ def can_skip_qwen_cpu_length_sync(runner: Any) -> bool:
             if encoder is None or encoder.is_realtime is not False:
                 return False
 
-        qsa_state_builders: tuple[type, ...] = (QSAIndexerMetadataBuilder,)
+        qsa_state_builders: tuple[type, ...] = (QSAIndexerMetadataBuilder, AscendQSAIndexerMetadataBuilder)
         ascend_state_builder = getattr(ascend_qsa, "AscendQSAStateMetadataBuilder", None)
         if isinstance(ascend_state_builder, type) and issubclass(ascend_state_builder, QSAIndexerMetadataBuilder):
             qsa_state_builders += (ascend_state_builder,)
@@ -88,6 +89,7 @@ def can_skip_qwen_cpu_length_sync(runner: Any) -> bool:
                 AscendQSAMetadataBuilder,
             ),
             QSAIndexerBackend: qsa_state_builders,
+            ascend_qsa.AscendQSAIndexerBackend: qsa_state_builders,
             ascend_qsa.AscendQSACompressedKeyBackend: qsa_state_builders,
             AscendGDNAttentionBackend: (AscendGDNAttentionMetadataBuilder,),
             AscendGDNHostMetadataBackend: (AscendGDNHostMetadataBuilder,),

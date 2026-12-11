@@ -48,6 +48,8 @@ from vllm_ascend.ops.triton.qwen4_exp.hc import (
 )
 
 from . import ple_embedding  # noqa: F401 - register the OOT host embedding before model construction
+from vllm_ascend.ops.full_vocab_head_nz import prepare_full_vocab_head_weights
+
 from .hc_fused import AscendTextGatedResidual, prepare_model_textgr_weights
 from .ple import AscendPCPPLELayer, AscendPLELayer, patch_upstream_ple_short_conv
 from .ple_embedding import ExternalPLEWeightsMixin, shared_ple_config
@@ -180,6 +182,7 @@ class AscendQwen4ExpModel(upstream_model.Qwen4ExpModel):
         if parent_hook is not None:
             parent_hook()
         prepare_model_textgr_weights(self)
+        prepare_full_vocab_head_weights(self)
 
     def _apply(self, fn: "Callable[[Tensor], Tensor]", recurse: bool = True) -> Self:
         if not recurse or not self._share_qsa_topk_buffers:
@@ -262,6 +265,7 @@ class AscendQwen4ExpForCausalLM(ExternalPLEWeightsMixin, upstream_model.Qwen4Exp
         if parent_hook is not None:
             parent_hook()
         prepare_model_textgr_weights(self)
+        prepare_full_vocab_head_weights(self)
 
     @classmethod
     def get_gdn_mamba_state_shape_from_config(cls, vllm_config: VllmConfig):
@@ -312,6 +316,7 @@ class AscendQwen4ExpForConditionalGeneration(
         if parent_hook is not None:
             parent_hook()
         prepare_model_textgr_weights(self)
+        prepare_full_vocab_head_weights(self)
 
     @classmethod
     def get_mamba_state_shape_from_config(cls, vllm_config: VllmConfig):

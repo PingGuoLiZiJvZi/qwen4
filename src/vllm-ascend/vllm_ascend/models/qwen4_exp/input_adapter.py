@@ -12,6 +12,8 @@ MRoPE cache gather.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from copy import copy
+from contextlib import contextmanager
 from typing import Any
 
 import torch
@@ -147,7 +149,7 @@ class _Qwen4ExpPreparedRotaryEmbedding(torch.nn.Module):
 class Qwen4ExpPreparedInputAdapter:
     """Prepare model-specific replay inputs without changing public MRV2."""
 
-    def __init__(self, layers: Iterable[torch.nn.Module]) -> None:
+    def __init__(self, layers: Iterable[torch.nn.Module], *, enable_joint_target: bool = False) -> None:
         self._layers = tuple(layers)
         self._rope_buffers: dict[tuple[int, tuple[int, ...], torch.dtype, torch.device], torch.Tensor] = {}
         self._graph_query_offsets: dict[tuple[torch.device, int, int], torch.Tensor] = {}
@@ -160,7 +162,26 @@ class Qwen4ExpPreparedInputAdapter:
             ProviderMetadataOwner() if getattr(config, "enable_provider_owned_gbsa_schedule", False) is True
             and config.enable_native_gbsa is True else None
         )
+        self._m3_gbsa_templates = None
+        self._m3_gbsa_template_mode = False
+        self._m3_joint_owner = None
+        self._m3_consumer_bootstrap = False
+        if getattr(config, "enable_small_query_gbsa_metadata_templates", False) is True and self._layers:
+            from vllm_ascend.ops.small_query_gbsa_metadata_templates import get_small_query_metadata_templates
+
+            self._m3_gbsa_templates = get_small_query_metadata_templates(
+                torch.device("npu", torch.npu.current_device())
+            )
+        if self._m3_gbsa_templates is not None and enable_joint_target:
+            from vllm_ascend.ops.small_query_gbsa_metadata_templates import JointM3MetadataOwner
+
+            names = tuple(layer.layer_name for layer in self._layers if not layer.layer_name.startswith("mtp."))
+            self._m3_joint_owner = JointM3MetadataOwner(self._m3_gbsa_templates, names)
         self._metadata_graphs: dict[tuple[object, ...], tuple[Any, tuple, tuple]] = {}
+        self._small_query_metadata_graph = getattr(config, "enable_small_query_metadata_graph", False) is True
+        # Pin one input layout per query width and participating layer set.
+        # Target and MTP share this adapter; replaced storage uses normal prep.
+        self._small_query_metadata_graph_layouts: dict[tuple[object, ...], tuple[object, ...]] = {}
 
         for layer in self._layers:
             rotary = layer.rotary_emb
@@ -170,6 +191,61 @@ class Qwen4ExpPreparedInputAdapter:
                 and not isinstance(rotary, _Qwen4ExpPreparedRotaryEmbedding)
             ):
                 layer.rotary_emb = _Qwen4ExpPreparedRotaryEmbedding(rotary)
+
+    @property
+    def m3_gbsa_templates_available(self) -> bool:
+        return self._m3_joint_owner is not None and self._m3_joint_owner.available and self._m3_joint_owner.sealed
+
+    def admit_m3_gbsa_templates(self, batch: Any) -> bool:
+        if not self.m3_gbsa_templates_available:
+            return False
+        from vllm_ascend.ops.small_query_gbsa_metadata_templates import completed_m3_prefix
+
+        self._m3_joint_owner.check_lease()
+        return self._m3_gbsa_templates._bank_owned() and completed_m3_prefix(batch)
+
+    @contextmanager
+    def m3_gbsa_template_scope(self, enabled: bool):
+        previous = self._m3_gbsa_template_mode
+        self._m3_gbsa_template_mode = bool(enabled and self.m3_gbsa_templates_available)
+        try:
+            yield
+        finally:
+            self._m3_gbsa_template_mode = previous
+
+    def _gbsa_signature_with_mode(self, signature: tuple) -> tuple:
+        if self.m3_gbsa_templates_available:
+            return (*signature, ("m3-template-producer", self._m3_gbsa_template_mode))
+        return signature
+
+    def _metadata_graph_owner_key(self, signature: tuple) -> tuple:
+        owner = (int(signature[0][2]), tuple(entry[0] for entry in signature))
+        return self._gbsa_signature_with_mode(owner)
+
+    @contextmanager
+    def m3_consumer_bootstrap_scope(self, enabled: bool):
+        previous = self._m3_consumer_bootstrap
+        self._m3_consumer_bootstrap = bool(enabled)
+        try:
+            yield
+        finally:
+            self._m3_consumer_bootstrap = previous
+
+    @staticmethod
+    def _joint_m3_geometry(layer: Any, main: Any, raw: Any) -> bool:
+        offsets = getattr(main, "qsa_graph_query_offsets", None)
+        return bool(
+            int(main.num_actual_tokens) == 3 and int(main.max_query_len) == 3
+            and tuple(main.block_table.shape) == (1, 260)
+            and raw.seq_lens.shape == (1,) and raw.token_to_req.shape == (3,)
+            and raw.logical_positions.shape == (3,)
+            and offsets is not None and offsets.shape == (2,)
+            and getattr(main, "qsa_request_plan", None) is None
+            and getattr(raw, "pcp_context", None) is None
+            and not getattr(layer.indexer, "skip_topk", False)
+            and (int(layer.num_heads), int(layer.num_kv_heads), int(layer.head_dim),
+                 int(layer.indexer.token_topk), int(layer.indexer.compress_ratio)) == (8, 1, 256, 2048, 4)
+        )
 
     def prepare_inputs(self, input_batch: Any) -> None:
         """Gather QSA MRoPE rows into graph-stable buffers before forward."""
@@ -223,6 +299,30 @@ class Qwen4ExpPreparedInputAdapter:
                 layer._qsa_prepared_cos_sin = buffer
             prepared_by_cache[cache_key] = buffer
 
+    def _isolate_joint_receiver_metadata(self, metadata: dict[str, Any]) -> None:
+        joint = self._m3_joint_owner
+        if joint is None or not joint.available:
+            return
+        # A builder may publish one metadata object under target and MTP names.
+        # Keep its tensor views shared, but isolate receiver-specific bindings
+        # before either a producer or cached graph rebinds their fields.
+        receivers: dict[tuple[int, bool], Any] = {}
+        first_domain: dict[int, bool] = {}
+        for layer in self._layers:
+            main = metadata.get(layer.layer_name)
+            if main is None:
+                continue
+            source = id(main)
+            domain = layer.layer_name in joint.layer_names
+            key = (source, domain)
+            receiver = receivers.get(key)
+            if receiver is None:
+                initial = first_domain.setdefault(source, domain)
+                receiver = main if initial == domain else copy(main)
+                receivers[key] = receiver
+            metadata[layer.layer_name] = receiver
+
+
     def prepare_attention_metadata(
         self,
         metadata: dict[str, Any],
@@ -230,7 +330,36 @@ class Qwen4ExpPreparedInputAdapter:
         full_graph: bool,
     ) -> None:
         """Attach QSA schedules to model metadata before graph replay."""
+        self._isolate_joint_receiver_metadata(metadata)
+        owner = self._m3_joint_owner
+        if owner is not None and owner.available and owner.sealed:
+            # This check must precede both child-graph cache hits and the eager
+            # producer. Captured main graphs cannot recover by Python rebinding.
+            owner.check_lease()
+            if full_graph:
+                for layer in self._layers:
+                    if layer.layer_name not in owner.layer_names:
+                        continue
+                    main = metadata.get(layer.layer_name)
+                    raw = metadata.get(layer.indexer.raw_key_cache.prefix)
+                    if main is None:
+                        continue
+                    m3_replay = (int(main.num_actual_tokens) == 3 or int(main.max_query_len) == 3
+                                 or (raw is not None and raw.token_to_req.shape == (3,)))
+                    if m3_replay and (raw is None or not self._joint_m3_geometry(layer, main, raw)):
+                        raise RuntimeError("Captured M3 consumer geometry changed; retire its model graphs")
         signature = self._decode_metadata_graph_signature(metadata) if full_graph else None
+        query_width = 1
+        if signature is not None and self._layers:
+            # Target and MTP share one model-state adapter but provide disjoint
+            # layer sets. Pin each logical owner independently; a replacement
+            # storage view for that owner takes the ordinary preparation path.
+            query_width = int(signature[0][2])
+            owner_key = self._metadata_graph_owner_key(signature)
+            if query_width > 1:
+                previous = self._small_query_metadata_graph_layouts.get(owner_key)
+                if previous is not None and previous != signature:
+                    signature = None
         if signature is None or torch.npu.is_current_stream_capturing():
             self._prepare_attention_metadata(metadata, full_graph=full_graph)
             return
@@ -261,6 +390,8 @@ class Qwen4ExpPreparedInputAdapter:
                 inputs.extend(self._metadata_graph_inputs(main, raw, compressed))
             graph_entry = (graph, tuple(bindings), tuple(t for t in inputs if t is not None))
             self._metadata_graphs[signature] = graph_entry
+            if query_width > 1:
+                self._small_query_metadata_graph_layouts[owner_key] = signature
         graph, bindings, _inputs = graph_entry
         graph.replay()
         # Builders create new metadata objects each step. Rebind them to the
@@ -283,7 +414,7 @@ class Qwen4ExpPreparedInputAdapter:
         )
 
     def _decode_metadata_graph_signature(self, metadata: dict[str, Any]) -> tuple[object, ...] | None:
-        """Only capture a fixed, unpadded single-request decode layout.
+        """Capture ordinary M1 or opted-in uniform q=2..4 single-request decode.
 
         Values remain device-resident and may advance or roll back. Retain
         every input owner and include its exact view in the cache key.
@@ -304,28 +435,85 @@ class Qwen4ExpPreparedInputAdapter:
                 signature.append((layer.layer_name,
                                   getattr(layer.indexer, "_ascend_single_token_indexer", False), *shared))
                 continue
+            rows = int(main.num_actual_tokens)
+            small_query = self._small_query_metadata_graph and 2 <= rows <= 4
             if (
                 getattr(main, "qsa_request_plan", None) is not None
                 or raw.seq_lens.device.type != "npu"
-                or main.num_actual_tokens != 1
-                or compressed.num_actual_tokens != 1
-                or int(getattr(compressed, "qsa_num_live_tokens", 1)) != 1
+                or not (rows == 1 or small_query)
+                or compressed.num_actual_tokens != rows
+                or int(getattr(compressed, "qsa_num_live_tokens", rows)) != rows
                 or raw.seq_lens.shape != (1,)
-                or raw.token_to_req.shape != (1,)
+                or raw.token_to_req.shape != (rows,)
                 or getattr(raw, "pcp_context", None) is not None
             ):
                 return None
+            if small_query:
+                offsets = getattr(main, "qsa_graph_query_offsets", None)
+                geometry = (
+                    int(layer.num_heads), int(layer.num_kv_heads), int(layer.head_dim),
+                    int(layer.indexer.index_n_heads), int(layer.indexer.index_head_dim),
+                    int(layer.indexer.token_topk), int(layer.indexer.compress_ratio),
+                )
+                if (
+                    geometry != (8, 1, 256, 4, 128, 2048, 4)
+                    or main.max_query_len != rows
+                    or len(main.block_table.shape) != 2
+                    or main.block_table.shape[0] != 1 or main.block_table.shape[1] <= 0
+                    or getattr(main, "pcp_context", None) is not None
+                    or getattr(compressed, "pcp_context", None) is not None
+                    or offsets is None or offsets.shape != (2,)
+                    or compressed.seq_lens.shape != (1,)
+                    or compressed.query_start_loc.shape != (2,)
+                    or raw.logical_positions.shape != (rows,)
+                    or any(
+                        (side.num_prefills, side.num_decodes, side.num_decode_tokens,
+                         side.max_query_len, side.decode_query_len) != (0, 1, rows, rows, rows)
+                        for side in (raw, compressed)
+                    )
+                    or any(t is not None and t.device != raw.seq_lens.device
+                           for t in self._metadata_graph_inputs(main, raw, compressed))
+                ):
+                    return None
             shared = (
                 int(getattr(main, "max_query_len", 1)), tuple(main.block_table.shape),
                 tuple(_tensor_storage_signature(t) if t is not None else None
                       for t in self._metadata_graph_inputs(main, raw, compressed)),
             )
+            # Warmup may use this inner graph before the complete parent
+            # capture. Keep its producer and layout caches mode-isolated too.
+            shared = self._gbsa_signature_with_mode(shared)
             shared_signatures[shared_key] = shared
             signature.append((layer.layer_name,
                               getattr(layer.indexer, "_ascend_single_token_indexer", False), *shared))
         return tuple(signature) if signature else None
 
     def _prepare_attention_metadata(
+        self,
+        metadata: dict[str, Any],
+        *,
+        full_graph: bool,
+    ) -> None:
+        owner = self._m3_joint_owner
+        bootstrap = bool(owner is not None and owner.available and self._m3_consumer_bootstrap)
+        if bootstrap and not owner.sealed:
+            # Check the entire actual target inventory before making the first
+            # joint binding. Unsupported capture geometry stays on the old chain.
+            for layer in self._layers:
+                if layer.layer_name not in owner.layer_names:
+                    continue
+                main, raw = metadata.get(layer.layer_name), metadata.get(layer.indexer.raw_key_cache.prefix)
+                if main is None or raw is None or not self._joint_m3_geometry(layer, main, raw):
+                    owner.available = False
+                    bootstrap = False
+                    break
+        if owner is not None and owner.available and (owner.sealed or bootstrap):
+            with owner.preparing(bootstrap=bootstrap):
+                self._prepare_attention_metadata_impl(metadata, full_graph=full_graph)
+        else:
+            self._prepare_attention_metadata_impl(metadata, full_graph=full_graph)
+
+    def _prepare_attention_metadata_impl(
         self,
         metadata: dict[str, Any],
         *,
@@ -532,10 +720,29 @@ class Qwen4ExpPreparedInputAdapter:
             _tensor_storage_signature(positions),
             _tensor_storage_signature(raw.seq_lens),
         )
+        source_signature = signature
+        joint = self._m3_joint_owner
+        use_joint_consumer = bool(
+            joint is not None and joint.available and joint._preparing
+            and layer.layer_name in joint.layer_names and self._joint_m3_geometry(layer, main, raw)
+        )
+        # Canonical receivers keep one persistent output across producer modes;
+        # their own captured main graphs must not follow target-only mode slots.
+        if use_joint_consumer:
+            signature = self._gbsa_signature_with_mode(signature)
+        if use_joint_consumer:
+            # Metadata values can match while the consumer owners differ.
+            # Draft/other canonical consumers must never inherit the target
+            # model's fixed joint binding from this shared per-step cache.
+            signature = (*signature, ("joint-target-m3-consumer",))
         prepared = prepared_this_step.get(signature)
         if prepared is not None:
             main.qsa_gbsa_metadata = prepared
             main.qsa_gbsa_metadata_binding = prepared_this_step.get(("gbsa-owner", signature))
+            binding = main.qsa_gbsa_metadata_binding
+            if getattr(binding, "joint_consumer", False) is True:
+                self._m3_joint_owner.associate_shared(layer.layer_name, binding, source_signature)
+                main.qsa_request_cu_q = binding.cu_q
             return
         if graph_cu_q is not None and graph_offsets is not None and not fixed_width:
             graph_cu_q.copy_(graph_offsets)
@@ -576,31 +783,40 @@ class Qwen4ExpPreparedInputAdapter:
         # Resolve exactly the same provider used by the public wrapper. Keep
         # the actual callable as provenance, not a guessed provider name.
         provider = _gbsa_metadata_op()
+        if use_joint_consumer:
+            binding = joint.produce(
+                layer.layer_name, source_signature, provider, sparse_idx, sparse_count, visible, raw.seq_lens,
+                template_mode=self._m3_gbsa_template_mode,
+            )
+            main.qsa_request_cu_q = binding.cu_q
+            main.qsa_gbsa_metadata, main.qsa_gbsa_metadata_binding = binding.tensor, binding
+            prepared_this_step[signature] = binding.tensor
+            prepared_this_step[("gbsa-owner", signature)] = binding
+            return
         generated = provider(
-            sparse_idx,
-            sparse_count,
-            int(layer.num_heads),
-            num_kv_heads,
-            int(layer.head_dim),
-            [1, GBSA_COMPRESS_RATIO],
-            max_seqlen_q=max_query_len,
-            max_seqlen_kv=int(main.block_table.shape[1] * GBSA_PAGE_SIZE),
-            **common,
+            sparse_idx, sparse_count, int(layer.num_heads), num_kv_heads, int(layer.head_dim),
+            [1, GBSA_COMPRESS_RATIO], max_seqlen_q=max_query_len,
+            max_seqlen_kv=int(main.block_table.shape[1] * GBSA_PAGE_SIZE), **common,
         )
         main.qsa_gbsa_metadata = (
             generated if request_layout and graph_cu_q is None else self._persistent_metadata(signature, generated)
         )
         prepared_this_step[signature] = main.qsa_gbsa_metadata
         owner = self._gbsa_provider_owner
-        if (owner is not None and rows == live_rows == requests == 1
-                and request_layout and graph_cu_q is not None and fixed_width == 1
-                and max_query_len == 1 and max_groups == 512
+        from vllm_ascend.ascend_config import get_ascend_config
+
+        owned_width = (1 if rows == live_rows == requests == 1 else
+                       3 if rows == live_rows == 3 and requests == 1
+                       and getattr(get_ascend_config(), "enable_small_query_native_gbsa", False) is True else 0)
+        if (owner is not None and owned_width
+                and request_layout and graph_cu_q is not None and fixed_width == owned_width
+                and max_query_len == owned_width and max_groups == 512
                 and (int(layer.num_heads), num_kv_heads, int(layer.head_dim)) == (8, 1, 256)
                 and tuple(main.block_table.shape) == (1, 260)
                 and getattr(raw, "pcp_context", None) is None
                 and not getattr(layer.indexer, "skip_topk", False)):
             binding = owner.record_provider_output(
-                provider, generated, main.qsa_gbsa_metadata, cu_q, kv_lengths,
+                provider, generated, main.qsa_gbsa_metadata, cu_q, kv_lengths, query_rows=owned_width,
             )
             main.qsa_gbsa_metadata_binding = binding
             prepared_this_step[("gbsa-owner", signature)] = binding

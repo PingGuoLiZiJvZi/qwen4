@@ -207,6 +207,11 @@ class AutoRegressiveAclGraphManager(AscendGraphManagerMixin, SpeculatorCudaGraph
             return self._graph_replay(desc, attn_backend, num_tokens, draft_vllm_config, draft_attn_metadatas)
 
     def _graph_replay(self, desc, attn_backend, num_tokens, draft_vllm_config, draft_attn_metadatas):
+        # Fixed-buffer backends consume the freshly prepared device metadata
+        # directly. Mirror the target manager: no graph parameter update means
+        # no auxiliary-stream dependency or update-only configuration scope.
+        if getattr(attn_backend, "requires_graph_param_update", True) is False:
+            return super().run_fullgraph(desc)
         self.update_stream.wait_stream(torch.npu.current_stream())
         ret = super().run_fullgraph(desc)
         # Mirror vLLM's DP graph-replay token-count metadata.

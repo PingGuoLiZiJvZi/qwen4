@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.18)
+
+# Preserve the already-validated kernel/ABI names and build structure.
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    project(r113_expert_nz LANGUAGES C CXX)
+    set(SOC_VERSION Ascend910B4-1 CACHE STRING "Target")
+    set(ASCEND_CANN_PACKAGE_PATH /usr/local/Ascend/ascend-toolkit/latest CACHE PATH "CANN")
+    include(${ASCEND_CANN_PACKAGE_PATH}/tools/tikcpp/ascendc_kernel_cmake/ascendc.cmake)
+endif()
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+ascendc_library(r113_expert_nz_kernel STATIC gate_nz.cpp down_nz.cpp)
+add_library(r113_expert_nz SHARED host.cpp)
+target_include_directories(r113_expert_nz PRIVATE ${ASCEND_CANN_PACKAGE_PATH}/include)
+target_link_directories(r113_expert_nz PRIVATE ${ASCEND_CANN_PACKAGE_PATH}/lib64)
+target_link_libraries(r113_expert_nz PRIVATE r113_expert_nz_kernel ascendcl)
+if(DEFINED VLLM_ASCEND_INSTALL_PATH)
+    install(TARGETS r113_expert_nz DESTINATION ${VLLM_ASCEND_INSTALL_PATH})
+endif()

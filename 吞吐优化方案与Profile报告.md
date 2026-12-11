@@ -1,14 +1,30 @@
+当前正式最佳单次为 **r130：BF16 TP2、MTP K=2、batch1、4096输入＋4096输出，227.212616tps，TTFT961.664ms**（2026-12-11 UTC）。固定冷1热1、冷请求排除，prompt及冷热4096输出ID全同参考；较r125的224.131458tps提高1.375%。六项组件保持开启，target/MTP GBSA缓存与metadata对象隔离的启动故障已修复，服务保留运行。第一/第二草稿接受率100%/90.703%，engine平均接受长度2.907026。250tps尚差1.165910ms/轮；优化按用户要求暂停。详见[r130完整结果](deployment/optimization/r130-mtp-k2-batched-prepare/结果.md)与[启动故障修复](deployment/optimization/r130-mtp-k2-batched-prepare/启动故障与修复.md)。本版未新增profile，最近设备时间组成仍见[r125记录](deployment/optimization/r125-mtp-k2-full-vocab/profile-时间组成.md)。
+
 # Qwen4 BF16 TP2：当前吞吐优化方案与 Profile 报告
+
+> 历史 r113 正式结果为 **r113：BF16 TP2、MTP K=2、batch1、4096输入＋4096输出，204.926tps，TTFT971.2ms**，固定冷1热1、冷请求排除，较r108提高4.312%；prompt及冷热4096输出ID全同r01。K2共1408轮，平均推进2.90838token/轮，两个草稿位置累计接受率100.000%、90.838%。目标250tps尚未达到。合入M3 selection尾/prepare、provider-owned原生GBSA、原GMM sparse2描述及shared expert gate尾融合；各项整网收益未单独分离。详见[r113记录](deployment/optimization/r113-mtp-k2-native-fusions-batch/说明.md)。
+
+> r113当前唯一profile：6周期18实际输出，AIC/AIV并集4.227/4.221ms/token含通信与内部等待；peer约0.441/0.436ms/轮仍暴露，可见GM6.75GB/轮不是物理HBM。HC down/up约2.408/2.940、GMM约1.407F/GM B；完整细分和边缘/末输出裁切对账见[r113时间组成](deployment/optimization/r113-mtp-k2-native-fusions-batch/phase-attribution.md)。
+
+> 上次r108正式结果（2026-12-11 UTC）：MTP K=2，固定4096＋4096、batch1，冷1热1的热请求 **196.456tps/TTFT951.8ms**，比r102提高9.072%，prompt及冷热4096输出ID全同r01。完整M3 HC NZ链＋设备greedy resampling合批；平均接受2.9029token/轮。用户最新目标已升为250tps；当前196.456tps，唯一联合窗口5周期15输出，设备任务并集4.743/4.744ms/token（含通信/内部等待），显式peer约0.435ms/轮仍未隐藏；可见GM约6.82GB/轮，物理HBM未计。见[r108时间组成](deployment/optimization/r108-mtp-k2-hc-sampling-batch/phase-attribution.md)。见[r108记录](deployment/optimization/r108-mtp-k2-hc-sampling-batch/说明.md)。
+
+> 上次正式目标更新（2026-12-11 UTC）：MTP K=2，4096＋4096达到210tps。r102唯一合批启动后正式热请求180.115tps/TTFT962.4ms，平均2.9063token/轮，累计接受率100.000%、90.632%；冷热4096输出ID全同r01。本批包含完整target metadata准备图及M3原生投影，保留此前K2和小查询embedding图，各项单独整网收益未分离；本批唯一8步窗口确认完整准备图与M3原生投影命中，6周期17实际输出token的AIC/AIV并集5.207/5.264ms/token（包含通信/内部等待），轮间设备gap约0.363ms、主机已提前提交。r97 K1、r96 K3及r90非MTP结果均为历史。详见[r102记录](deployment/optimization/r102-mtp-k2-full-prepare-batch/说明.md)及[STATUS](deployment/optimization/STATUS.md)。
 
 整理日期：2026-12-10（UTC）。覆盖 r01–r31 已完成工作，以及暂停前已完成的 r32 PipeUtilization 采集。本报告只整理现有源码、配置和结果；整理期间没有启动新请求、采集或算子实验，也没有重启容器。
 
 后续更新：以下编号主体保留r31时点的历史口径。r33已补完整4096/4096记录110.41–111.10tps，QSA存储融合版110.73tps，见[r33记录](deployment/optimization/r33-comm-fusion/结果.md)。性能目标随后恢复active；r35已进入AscendC AIC/AIV混合算子实验，完整链未超过当前实现，尚未接入生产，见[r35记录](deployment/optimization/r35-hc-mixed/结果.md)。r36进一步拆出底层Cube：原链7.89us，只换Cube后9.11us，混合14.31us；退步归因及设备异常后实验的证据边界见[r36记录](deployment/optimization/r36-hc-direct/结果.md)，没有采用这些候选。r43正式4096/4096为112.135tps、计算约8.20ms，见[r43记录](deployment/optimization/r43-native-decode/结果.md)。用户最新goal已聚焦decode，不再将后续TTFT88ms当本轮交付要求。
 
-当前运行r90：正式 **4096输入/4096输出、batch1为136.198tps，TTFT896.8ms**，较此前正式最好r86提高 **5.411%**，prompt及冷/热4096输出ID全同r01。一次六项合批启动后直接冷1热1；设备计算约 **6.58ms/token**，任务1110→1040，均衡6144、packed GDN、MoE完整尾部、owned GBSA及INT32 metadata全部命中，HC up唯一NZ转置方向已从CSV确认。计算/通信重叠仍仅约2.5µs，未新增当前HBM/有效强度计数。详见[r90完整结果与profile](deployment/optimization/r90-decode-pipeline-batch/结果.md)。200tps、计算5ms及其余开销隐藏仍未达，goal active，进度见[STATUS](deployment/optimization/STATUS.md)。
+最近非MTP正式历史r90：**4096输入/4096输出、batch1为136.198tps，TTFT896.8ms**，较此前正式最好r86提高 **5.411%**，prompt及冷/热4096输出ID全同r01。一次六项合批启动后直接冷1热1；设备计算约 **6.58ms/token**，任务1110→1040，均衡6144、packed GDN、MoE完整尾部、owned GBSA及INT32 metadata全部命中，HC up唯一NZ转置方向已从CSV确认。计算/通信重叠仍仅约2.5µs，未新增当前HBM/有效强度计数。详见[r90完整结果与profile](deployment/optimization/r90-decode-pipeline-batch/结果.md)。200tps、计算5ms及其余开销隐藏仍未达，goal active，进度见[STATUS](deployment/optimization/STATUS.md)。
 
 | 最新完整目标负载 | Decode吞吐 | 客户端TTFT | 结果性质 |
 |---|---:|---:|---|
-| r90，4096/4096，BF16 TP2 batch1 | **136.198tps** | 896.8ms | 最新正式单次；6项命中，ID全同，计算6.58ms |
+| r130，MTP K2，4096/4096，BF16 TP2 batch1 | **227.212616tps** | 961.664ms | 当前正式最高单次；全部ID同参考，250未达，优化暂停 |
+| r125，MTP K2，同负载 | 224.131458tps | 1008.353ms | 上次正式；ID全同 |
+| r113，MTP K2，4096/4096，BF16 TP2 batch1 | **204.926tps** | 971.2ms | 历史正式单次；五项原生融合，ID全同 |
+| r108，MTP K2，4096/4096，BF16 TP2 batch1 | **196.456tps** | 951.8ms | 历史正式单次；M3 HC＋greedy，ID全同 |
+| r102，MTP K2，4096/4096，BF16 TP2 batch1 | **180.115tps** | 962.4ms | 上次正式单次；完整准备图＋M3投影，ID全同，仍未达210 |
+| r99，MTP K2，同负载 | 175.790tps | 920.6ms | 切换前正式；ID全同 |
+| r90，4096/4096，BF16 TP2 batch1 | **136.198tps** | 896.8ms | 非MTP历史正式；6项命中，ID全同，计算6.58ms |
 | r86，4096/4096，BF16 TP2 batch1 | 129.207tps | 895.6ms | 上一正式最好；ID全同，长尾收窄 |
 | r84，4096/4096，BF16 TP2 batch1 | 115.773tps | 871.0ms | 历史单次；计算6.92ms，长尾更重 |
 | r64，4096/4096，BF16 TP2 batch1 | 124.064tps | 900.8ms | 此前正式最好；ID全同，GDN保护性回退 |
@@ -16,7 +32,9 @@
 | r48，同负载 | 118.908tps | 969.2ms | 先前正式最好，非多轮稳定区间 |
 | r43，同负载 | 112.135tps | 909.6ms | 先前完整单次对照 |
 
-下面第1–11节中的“当前”均指r31历史快照，其后续待验证方向也按当时状态保留；最新状态以上述r90及[STATUS](deployment/optimization/STATUS.md)为准。
+下面第1–11节中的“当前”均指r31历史快照，其后续待验证方向也按当时状态保留；最新状态以本页首条r130说明及[STATUS](deployment/optimization/STATUS.md)为准。
+
+切换前r99新MemoryAccess账本：当前K2原GMM已按专家复用权重，union均值17.6；复合SK投影强度约1.531F/GM byte，全周期可见GM读写约6.87GB。该窗口无有效目标任务L2 hit rate或物理HBM计数，不能把GM称HBM，详见[r103模型](deployment/optimization/r103-m3-hc-moe-structure/模型与结论.md)。当前r102细分见[r102 profile](deployment/optimization/r102-mtp-k2-full-prepare-batch/phase-attribution.md)。
 
 最近一次历史版本配对MemoryAccess见[r59](deployment/optimization/r59-current-intensity/当前强度与选择.md)：364矩阵投影有效0.983396 FLOPs/GM B，HC down约0.898、joint约0.99，全部任务GM约3.904GB/token/card。GM→L1膨胀与main GM/物理HBM严格分开；未提供伪精确完整模型AI。GDN阶段流水控制和数学校准分别见[r57](deployment/optimization/r57-gdn-c1v1-control/结果与接续条件.md)与r58目录，仍未形成完整融合净收益，不计入正式成绩。
 

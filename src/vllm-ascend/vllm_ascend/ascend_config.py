@@ -132,6 +132,8 @@ class AscendCompilationConfig:
     fuse_norm_quant: bool = True
     fuse_qknorm_rope: bool = True
     fuse_muls_add: bool = True
+    # Exact nonaliasing prefix publication, applied only after AOT mutation discovery.
+    enable_prefix_copy_reinplace: bool = False
 
     @model_validator(mode="before")
     @classmethod
@@ -667,16 +669,23 @@ class AscendConfig:
     enable_worker_final_gc_freeze: bool = False
     # Opt-in local TP=2 small BF16 SUM, using IPC Notify handshakes.
     enable_peer_all_reduce: bool = False
+    enable_small_query_native_peer_sum: bool = False
     # Prefetch the next dense weight into L2 during the preceding small kernels.
     enable_weight_prefetch: bool = False
     # Use the measured fixed HC up W.T.NZ cache; ND prefill weights stay intact.
     enable_hc_up_transposed_nz: bool = False
+    # Experimental exact M3 HC chain using existing prepared NZ owners.
+    enable_small_query_hc_nz: bool = False
+    # Reuse native sparse expert/count descriptors for measured M3 routed GMM.
+    enable_small_query_sparse_expert_groups: bool = False
     # Vector GEMV for measured BF16 single-token MoE down projections.
     enable_small_batch_gmm: bool = False
     # Direct local expert access, avoiding single-token routing/permutation.
     enable_single_token_moe: bool = False
     # Keep physical [E,N,K] weights for contiguous-K decode reduction.
     enable_contiguous_k_moe: bool = False
+    # One physical BF16 NZ owner for native grouped GMM and compatible joint M1.
+    enable_bf16_expert_nz: bool = False
     # Native Cube GEMV for eligible contiguous-K single-token local experts.
     enable_cube_moe: bool = False
     # Jointly schedule the eligible local routed and TP-sharded shared MLPs.
@@ -687,7 +696,7 @@ class AscendConfig:
     enable_single_token_moe_down_gemv: bool = False
     # Fixed native BF16 gate/up GEMV, independent from the raw down switch.
     enable_single_token_moe_gate_gemv: bool = False
-    # Fixed ordinary single-request/token RoPE preparation; retain original layout.
+    # Fixed ordinary single-request M1/M3 RoPE preparation through the TorchNPU queue.
     enable_single_token_rope_prepare: bool = False
     # Fixed BF16 live one-token GDN conv/recurrent/norm; retain other paths.
     enable_native_single_token_gdn_full_chain: bool = False
@@ -704,28 +713,55 @@ class AscendConfig:
         return shapes
     # Fuse the BF16 shared gate and local shared/routed tail before TP SUM.
     enable_shared_expert_gate_fusion: bool = False
+    # Native M3 BF16 shared gate projection/sigmoid/multiply/routed-add tail.
+    enable_small_query_shared_gate_tail: bool = False
+    enable_small_query_fused_embedding: bool = False
     # Reuse each paged BF16 key across four QSA decode indexer heads.
     enable_single_token_indexer: bool = False
     # AOT BF16 QSA pack, scoring and exact norm+MRoPE on measured decode shapes.
     enable_native_qsa: bool = False
+    # Fuse exact three-row BF16 indexer norm/rotation and packed cache preparation.
+    enable_small_query_indexer_prepare: bool = False
     # Main Q/K preparation; independent from indexer QSA and GBSA.
     enable_native_qsa_main: bool = False
     # Fixed BF16 M1 native score selection/pack/request-layout GBSA rows.
     enable_native_qsa_selection: bool = False
+    # Fuse integer pack/GBSA rows for eligible BF16 three-row selections.
+    enable_small_query_selection_tail: bool = False
     # Fixed-shape BF16 GBSA with dynamic provider metadata and batched FD combine.
     enable_native_gbsa: bool = False
     # Original-provider-owned schedules only; no template bank or LI changes.
     enable_provider_owned_gbsa_schedule: bool = False
+    # Exact three-row BF16 native GBSA, only for retained original-provider metadata.
+    enable_small_query_native_gbsa: bool = False
     # Fixed BF16 M1 K2048 N6144 projection; other shapes retain the original path.
     enable_single_token_dense_gemv: bool = False
     # Balanced 20-Cube, K96 BF16 single-row 2048->6144; existing NZ weight only.
     enable_single_token_balanced_dense_gemv: bool = False
+    # Measured BF16 exactly-three-row K2048/N6144 projection on Ascend910B4.
+    enable_small_query_dense_gemm: bool = False
     # Capture complete ordinary single-request decode metadata preparation.
     enable_single_token_metadata_graph: bool = False
+    # Replay original LI/GBSA schedule preparation for fixed small decode queries.
+    enable_small_query_metadata_graph: bool = False
+    # Fixed K2 target M3 parent+adapter graph; dynamic accepted/SSM inputs.
+    enable_speculative_metadata_graph: bool = False
+    # Skip categorical RNG/mass scans for live device-temperature greedy rows.
+    enable_greedy_speculative_resampling: bool = False
+    # Exact M1/M3 integer draft gather, submitted through the ordered TorchNPU queue.
+    enable_small_query_draft_gather: bool = False
+    # Private fixed per-rank Top2048 vocabulary for two greedy draft heads.
+    enable_dynamic_draft_vocab_shortlist: bool = False
     # Exact native integer metadata for the ordinary one-token QSA builder.
     enable_native_single_token_qsa_metadata: bool = False
+    # Pinned original-provider M1 schedules for K2 saved-selection GBSA only.
+    enable_single_token_gbsa_metadata_templates: bool = False
+    # Pinned M3 provider schedules, only for completed long-prefix target K2 graphs.
+    enable_small_query_gbsa_metadata_templates: bool = False
     # Capture single-token text embedding preparation, including TP reduction.
     enable_embedding_graph: bool = False
+    # Fixed 2–4 row MTP target text embedding preparation, including TP SUM.
+    enable_small_query_embedding_graph: bool = False
     shared_engram: SharedEngramConfig | None = None
     multistream_dsv4_dsa_overlap: bool = True
     # Prepare Engram hashes, lookups and DP/TP exchanges on an auxiliary stream;
@@ -836,6 +872,31 @@ class AscendConfig:
 
     @model_validator(mode="after")
     def _validate_user_input_ranges(self):
+        if self.enable_small_query_gbsa_metadata_templates and not (
+            self.enable_speculative_metadata_graph and self.enable_native_gbsa
+            and self.enable_provider_owned_gbsa_schedule and self.enable_small_query_native_gbsa
+        ):
+            raise ValueError(
+                "enable_small_query_gbsa_metadata_templates requires speculative metadata graph and "
+                "native/provider-owned/small-query GBSA"
+            )
+        if self.enable_single_token_gbsa_metadata_templates and not self.enable_native_gbsa:
+            raise ValueError("enable_single_token_gbsa_metadata_templates requires enable_native_gbsa")
+        if self.enable_small_query_native_gbsa and not (
+            self.enable_native_gbsa and self.enable_provider_owned_gbsa_schedule
+        ):
+            raise ValueError("enable_small_query_native_gbsa requires enable_native_gbsa and enable_provider_owned_gbsa_schedule")
+        if self.enable_bf16_expert_nz and not (
+            self.enable_single_token_moe and self.enable_contiguous_k_moe
+            and self.enable_cube_moe and self.enable_joint_single_token_moe
+            and self.enable_single_token_moe_gate_gemv and self.enable_single_token_moe_down_gemv
+            and self.enable_shared_expert_gate_fusion and not self.enable_fused_mc2
+            and not self.expert_offload_config.enabled
+        ):
+            raise ValueError(
+                "enable_bf16_expert_nz requires single-token/contiguous-K/Cube/joint MoE, "
+                "both native joint projections and shared gate fusion, without MC2 or expert offload"
+            )
         if self.weight_nz_mode not in (0, 1, 2):
             raise ValueError(f"weight_nz_mode must be one of 0, 1, or 2; got {self.weight_nz_mode}")
         # TODO(zzzzwwjj): Currently, there are many problems with the megamoe op.

@@ -52,6 +52,7 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
     ) -> None:
         super().__init__(vllm_config, model, encoder_cache, device)
         self._embedding_graph = None
+        self._small_query_embedding_graphs = {}
         from vllm_ascend.ascend_config import get_ascend_config
         from vllm_ascend.utils import embedding_tp_enable
 
@@ -75,8 +76,28 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
 
             self._decode_metadata_graph = SingleTokenMetadataGraph()
 
+        self._mtp_full_prepare_graph = None
+        speculative = vllm_config.speculative_config
         if (
-            get_ascend_config().enable_embedding_graph
+            getattr(get_ascend_config(), "enable_speculative_metadata_graph", False) is True
+            and speculative is not None and speculative.method == "mtp"
+            and vllm_config.num_speculative_tokens == 2
+            and vllm_config.lora_config is None
+            and vllm_config.kv_transfer_config is None
+            and vllm_config.parallel_config.prefill_context_parallel_size == 1
+            and vllm_config.parallel_config.decode_context_parallel_size == 1
+            and vllm_config.parallel_config.pipeline_parallel_size == 1
+            and vllm_config.parallel_config.data_parallel_size == 1
+            and not get_ascend_config().sparse_kv_offload_config.enabled
+            and vllm_config.compilation_config.cudagraph_mode == CUDAGraphMode.FULL_DECODE_ONLY
+        ):
+            from .mtp_metadata_graph import MTPK2MetadataGraph
+
+            self._mtp_full_prepare_graph = MTPK2MetadataGraph()
+
+        if (
+            (get_ascend_config().enable_embedding_graph
+             or get_ascend_config().enable_small_query_embedding_graph)
             and vllm_config.lora_config is None
             and not embedding_tp_enable()
             and vllm_config.parallel_config.prefill_context_parallel_size == 1
@@ -88,7 +109,21 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
             language_model = getattr(model, "language_model", model)
             embedding = getattr(getattr(language_model, "model", None), "embed_tokens", None)
             if embedding is not None and hasattr(embedding, "weight"):
-                self._embedding_graph = SingleTokenEmbeddingGraph(model.embed_input_ids, embedding)
+                if get_ascend_config().enable_embedding_graph:
+                    self._embedding_graph = SingleTokenEmbeddingGraph(model.embed_input_ids, embedding)
+                spec = vllm_config.speculative_config
+                if (
+                    get_ascend_config().enable_small_query_embedding_graph
+                    and spec is not None and spec.method == "mtp"
+                    and vllm_config.parallel_config.data_parallel_size == 1
+                    and vllm_config.parallel_config.pipeline_parallel_size == 1
+                ):
+                    # One staging/weight owner per fixed query width. Capture is
+                    # reached by the same CPU batch predicate on every TP rank.
+                    self._small_query_embedding_graphs = {
+                        rows: SingleTokenEmbeddingGraph(model.embed_input_ids, embedding)
+                        for rows in (2, 3, 4)
+                    }
         if self.uses_ngram_embedding:
             # MRV2 constructs model state inside the discardable weights pool.
             # Expose immutable PLE offsets to the worker's level-2 buffer backup.
@@ -98,7 +133,16 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
         from .qsa import AscendQwen4ExpQSAAttention
 
         layers = get_layers_from_vllm_config(vllm_config, AscendQwen4ExpQSAAttention)
-        self.qsa_prepared_input_adapter = Qwen4ExpPreparedInputAdapter(layers.values())
+        self.qsa_prepared_input_adapter = Qwen4ExpPreparedInputAdapter(
+            layers.values(), enable_joint_target=self._mtp_full_prepare_graph is not None,
+        )
+        adapter = self.qsa_prepared_input_adapter
+        templates, joint = adapter._m3_gbsa_templates, adapter._m3_joint_owner
+        if templates is not None and templates.available:
+            model.register_buffer("_ascend_m3_gbsa_provider_templates", templates.bank, persistent=False)
+        if joint is not None and joint.available:
+            for name in ("metadata_pool", "length_pool", "cu_q"):
+                model.register_buffer("_ascend_m3_gbsa_consumer_" + name, getattr(joint, name), persistent=False)
         if self.uses_ngram_embedding and vllm_config.parallel_config.prefill_context_parallel_size > 1:
             # DualChunkSwap can put two segments of each request on one rank.
             capacity = 2 * self.max_num_reqs
@@ -136,7 +180,41 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
             # destination as the ordinary MM/text preparation path.
             output = self.encoder_runner.inputs_embeds if self.supports_mm_inputs else self.inputs_embeds
             return graph.run(input_batch.input_ids[:1], output[:1])
+        if self._can_prepare_small_query_embedding(scheduled_encoder_inputs, input_batch):
+            rows = input_batch.num_tokens
+            graph = self._small_query_embedding_graphs[rows]
+            output = self.encoder_runner.inputs_embeds if self.supports_mm_inputs else self.inputs_embeds
+            return graph.run(input_batch.input_ids[:rows], output[:rows])
         return super().prepare_inputs_embeds(scheduled_encoder_inputs, input_batch, req_states)
+
+    def _can_prepare_small_query_embedding(self, scheduled_encoder_inputs: Any, batch: Any) -> bool:
+        """Admit only a fixed, unpadded MTP target batch using CPU geometry.
+
+        Input IDs are staged afresh on device after accepted/rejected tokens
+        have been combined. The drafter's embedding remains in its own model
+        graph; this preparation belongs to the target model state only.
+        """
+        rows = batch.num_tokens
+        return (
+            rows in self._small_query_embedding_graphs
+            and not scheduled_encoder_inputs
+            and not batch.is_dummy and not batch.has_prefill
+            and batch.decode_graph_eligible
+            and batch.num_reqs == batch.num_reqs_after_padding == 1
+            and batch.num_tokens_after_padding == rows
+            and batch.num_draft_tokens == rows - 1
+            and batch.pcp is None and batch.dcp_local_seq_lens is None
+            and batch.max_query_len in (None, rows)
+            and tuple(batch.query_start_loc_np[:2]) == (0, rows)
+            and int(batch.num_scheduled_tokens[0]) == rows
+            and not bool(batch.is_prefilling_np[0])
+            and (batch.prefill_runs_as_decode_np is None or not bool(batch.prefill_runs_as_decode_np[0]))
+            and self.prompt_embeds_state is None
+            and batch.input_ids.device.type == "npu"
+            and batch.input_ids.dtype in (torch.int32, torch.int64)
+            and batch.input_ids.ndim == 1 and batch.input_ids.numel() >= rows
+            and not torch.npu.is_current_stream_capturing()
+        )
 
     def prepare_inputs(self, input_batch: Any, req_states: Any) -> dict[str, Any]:
         model_inputs = super().prepare_inputs(input_batch, req_states)
@@ -183,15 +261,51 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
         full_graph = cudagraph_mode == CUDAGraphMode.FULL
         parent = super().prepare_attn
 
-        def build():
+        def build(batch=input_batch):
             with qsa_metadata_build_scope(full_graph=full_graph):
                 metadata = parent(
-                    input_batch, cudagraph_mode, block_tables, slot_mappings,
+                    batch, cudagraph_mode, block_tables, slot_mappings,
                     attn_groups, kv_cache_config, for_capture, ubatch_idx,
                     model_specific_attn_metadata,
                 )
-            self.qsa_prepared_input_adapter.prepare_attention_metadata(metadata, full_graph=full_graph)
+            adapter = self.qsa_prepared_input_adapter
+            bootstrap = False
+            if for_capture and self._mtp_full_prepare_graph is not None and adapter._m3_joint_owner is not None:
+                from .mtp_metadata_graph import _target_builders, joint_m3_capture_batch
+
+                bootstrap = (joint_m3_capture_batch(batch, for_capture=for_capture)
+                             and _target_builders(attn_groups) is not None)
+            with adapter.m3_consumer_bootstrap_scope(bootstrap):
+                adapter.prepare_attention_metadata(metadata, full_graph=full_graph)
             return metadata
+
+        mtp_cache = getattr(self, "_mtp_full_prepare_graph", None)
+        if mtp_cache is not None:
+            from .mtp_metadata_graph import inactive_kvpp_runtime
+
+            mtp_inputs = None
+            if (
+                full_graph and not for_capture and ubatch_idx == 0
+                and model_specific_attn_metadata is None
+                and getattr(self, "recoverssm", None) is None
+                and getattr(self, "device_metadata", None) is None
+                and getattr(self, "decoder_replay", None) is None
+                and getattr(self, "pcp_manager", None) is None
+                and inactive_kvpp_runtime(getattr(self, "kvpp_runtime", None))
+                and getattr(self, "_offload_request_states", None) is None
+                and getattr(self, "_offload_req_ids", None) is None
+                and not getattr(self, "_xlite_graph_enabled", False)
+                and not torch.npu.is_current_stream_capturing()
+            ):
+                mtp_inputs = mtp_cache.prepare(
+                    self, input_batch, block_tables, slot_mappings, attn_groups, kv_cache_config
+                )
+            if mtp_inputs is not None:
+                metadata = mtp_cache.run_full(mtp_inputs, build)
+                self.attn_metadata = metadata
+                self._decoder_replay_common_metadata = {}
+                return metadata
+            mtp_cache.invalidate_for(attn_groups)
 
         cache = getattr(self, "_decode_metadata_graph", None)
         eligible = None

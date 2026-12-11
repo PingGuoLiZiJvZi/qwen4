@@ -26,6 +26,7 @@ from vllm.model_executor.layers.fused_moe import FusedMoERouter, RoutedExperts
 from vllm.model_executor.layers.fused_moe.activation import MoEActivation
 from vllm.model_executor.layers.fused_moe.config import FusedMoEConfig
 from vllm.model_executor.layers.fused_moe.unquantized_fused_moe_method import UnquantizedFusedMoEMethod
+from vllm.model_executor.model_loader.reload.types import WeightReloadValidator
 from vllm.model_executor.utils import replace_parameter
 
 from vllm_ascend.ascend_config import get_ascend_config
@@ -72,6 +73,7 @@ class AscendUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod):
     _cube_moe_engine = None
     _joint_moe_engine = None
     _joint_tail_engine = None
+    _bf16_expert_nz_owner = None
 
     def __init__(self, moe: FusedMoEConfig = None):
         super().__init__(moe=moe)
@@ -119,6 +121,27 @@ class AscendUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod):
         enable_fused_mc2 = config.enable_fused_mc2
         self._small_batch_gmm_enabled = getattr(config, "enable_small_batch_gmm", False) is True
         self._single_token_moe_enabled = getattr(config, "enable_single_token_moe", False) is True
+        if config.enable_bf16_expert_nz:
+            from vllm_ascend.ops.bf16_expert_nz import (
+                Bf16ExpertNzOwner,
+                get_bf16_expert_nz_joint,
+                validate_bf16_expert_nz_loading,
+            )
+
+            validate_bf16_expert_nz_loading(layer, self.moe, get_current_vllm_config())
+            # Resolve every native ABI before replacing either weight allocation.
+            joint_engine = get_bf16_expert_nz_joint(layer.w13_weight.device)
+            if config.enable_native_single_token_moe_tail_fusion:
+                from vllm_ascend.ops.native_moe_tail import get_native_moe_tail
+
+                self._joint_tail_engine = get_native_moe_tail(layer.w13_weight.device)
+            self._bf16_expert_nz_owner = Bf16ExpertNzOwner.install(layer)
+            self._joint_moe_engine = joint_engine
+            self._cube_moe_engine = None
+            logger.info_once(
+                "Using sole BF16 NZ expert owners for original grouped GMM and native joint single-token MoE."
+            )
+            return
         if self._try_prepare_contiguous_k_weights(layer, config):
             if getattr(config, "enable_cube_moe", False) is True and torch.npu.get_device_name().startswith("Ascend910B"):
                 from vllm_ascend.ops.direct_expert_gemv import get_direct_expert_gemv
@@ -289,7 +312,15 @@ class AscendUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod):
             supports_single_token_moe,
         )
 
-        if not supports_single_token_moe(x, w1, w2, topk_ids, topk_weights):
+        nz_owner = self._bf16_expert_nz_owner
+        if nz_owner is None:
+            eligible = supports_single_token_moe(x, w1, w2, topk_ids, topk_weights)
+        else:
+            from vllm_ascend.ops.bf16_expert_nz import supports_bf16_expert_nz_single_token
+
+            nz_owner.validate_parameters(layer)
+            eligible = supports_bf16_expert_nz_single_token(x, w1, w2, topk_ids, topk_weights)
+        if not eligible:
             return None
         joint_engine = self._joint_moe_engine
         if (
@@ -306,7 +337,12 @@ class AscendUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod):
 
             shared_gate = shared_experts.layer.gate_up_proj.weight
             shared_down = shared_experts.layer.down_proj.weight
-            if supports_joint_single_token_moe(x, w1, w2, shared_gate, shared_down, topk_ids, topk_weights):
+            joint_support = supports_joint_single_token_moe
+            if nz_owner is not None:
+                from vllm_ascend.ops.bf16_expert_nz import supports_bf16_expert_nz_joint
+
+                joint_support = supports_bf16_expert_nz_joint
+            if joint_support(x, w1, w2, shared_gate, shared_down, topk_ids, topk_weights):
                 logger.info_once("Using joint BF16 single-token MoE: 18 gate tasks, 72 down tasks; shared input aliases routed input.")
                 tail_engine = self._joint_tail_engine
                 # Only the exact AllGather finalizer is identity in this topology.
@@ -331,6 +367,10 @@ class AscendUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod):
                     return FusedExpertsResult(routed_out=routed, joint_shared_out=projected[8:9])
                 routed, shared = joint_engine.mlp_parts(x, w1, w2, shared_gate, shared_down, topk_ids, topk_weights)
                 return FusedExpertsResult(routed_out=routed, joint_shared_out=shared)
+        if nz_owner is not None:
+            # Unsupported joint metadata uses the original CANN GMMs with the
+            # same NZ owner. Never pass NZ storage to an ND-only GEMV kernel.
+            return None
         before_dispatch_evt = maybe_record_event()
         cube_engine = getattr(self, "_cube_moe_engine", None)
         activation_output = (single_token_moe_gate_up(x, w1, topk_ids) if cube_engine is None
@@ -463,6 +503,7 @@ class AscendUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod):
         topk_ids = mlp_compute_input.topk_ids
         if (
             self._small_batch_gmm_enabled
+            and self._bf16_expert_nz_owner is None
             and not isinstance(w2, list)
             and w2_bias is None
             and self._lora_routing is None
@@ -582,7 +623,7 @@ class EplbExpertTensorList(list[torch.Tensor]):
         return NotImplemented
 
 
-class AscendRoutedExperts(RoutedExperts):  # type: ignore[no-redef]
+class AscendRoutedExperts(RoutedExperts, WeightReloadValidator):  # type: ignore[no-redef]
     """Ascend-owned routed expert container.
 
     This keeps Ascend quant-method selection with the expert weight owner,
@@ -619,6 +660,21 @@ class AscendRoutedExperts(RoutedExperts):  # type: ignore[no-redef]
             if vllm_config.model_config.runner_type == "draft":
                 draft_model_config = vllm_config.speculative_config.draft_model_config
                 draft_model_config.draft_moe_quant_type = self.quant_type
+
+    def validate_weight_reload(self) -> None:
+        if getattr(self, "_ascend_bf16_expert_nz_owner", None) is not None:
+            from vllm_ascend.ops.bf16_expert_nz import reject_bf16_expert_nz_reload
+
+            reject_bf16_expert_nz_reload()
+
+    def weight_loader(
+        self, param: torch.nn.Parameter, loaded_weight: torch.Tensor,
+        weight_name: str, shard_id: str, expert_id: int, return_success: bool = False,
+    ) -> bool | None:
+        # Also refuse a caller that bypasses the public reload lifecycle and
+        # invokes model.load_weights directly after NZ ownership is installed.
+        self.validate_weight_reload()
+        return super().weight_loader(param, loaded_weight, weight_name, shard_id, expert_id, return_success)
 
     def get_expert_weights(self) -> Iterable[torch.Tensor | EplbExpertTensorList]:
         try:
@@ -867,3 +923,7 @@ class AscendRoutedExperts(RoutedExperts):  # type: ignore[no-redef]
 
         # The vLLM FusedMoE forward_impl does not return events.
         return routed_out
+
+
+# Preserve the upstream fused-expert loader capability contract.
+AscendRoutedExperts.weight_loader.supports_moe_loading = True

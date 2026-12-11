@@ -61,6 +61,7 @@ def run_one(prompt, number):
     start = time.perf_counter()
     first = last = None
     usage = None
+    response_metrics = None
     token_ids, events = [], []
     finished = None
     saw_done = False
@@ -78,6 +79,8 @@ def run_one(prompt, number):
                 raise RuntimeError(str(chunk['error']))
             if chunk.get('usage'):
                 usage = chunk['usage']
+            if chunk.get('metrics'):
+                response_metrics = chunk['metrics']
             for choice in chunk.get('choices', []):
                 if choice['index'] != 0:
                     raise RuntimeError('Expected batch=1, n=1')
@@ -113,6 +116,7 @@ def run_one(prompt, number):
         'total_s': end-start, 'finish_reason': finished,
         'usage': usage, 'token_events': events, 'output_token_ids': token_ids,
         'cache_salt': payload['cache_salt'],
+        'response_metrics': response_metrics,
     }
 
 
@@ -147,6 +151,11 @@ def main():
             save()
             print(f'热请求第 {index}/{args.count} 遍：TTFT={row["ttft_s"]:.4f}s，'
                   f'decode={row["decode_tokens_per_s"]:.3f} tokens/s', flush=True)
+            spec = (row.get('response_metrics') or {}).get('speculative_decoding')
+            if spec:
+                print(f'MTP K={spec["num_spec_tokens"]}：'
+                      f'平均接受长度={spec["mean_acceptance_length"]:.4f} tokens/轮，'
+                      f'draft 接受率={spec["draft_acceptance_rate"]:.2%}', flush=True)
         rows = result['runs']
         summary = {
             'completed_hot_runs': len(rows),

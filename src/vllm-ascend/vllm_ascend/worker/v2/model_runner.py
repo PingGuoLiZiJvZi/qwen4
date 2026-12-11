@@ -221,6 +221,12 @@ class NPUModelRunner(GPUModelRunner):
             # which torch_npu rejects during capture.
             if self.model_config.enforce_eager and offload_config.offload_backend == "prefetch":
                 set_offloader(create_offloader(offload_config))
+        # Configure the function dispatcher once per worker/device before dummy runs or capture.
+        from vllm_ascend.ops.small_query_draft_gather import initialize_small_query_draft_gather
+
+        self._small_query_draft_gather = initialize_small_query_draft_gather(
+            self.device, self.ascend_config.enable_small_query_draft_gather
+        )
         if self.use_pp:
             assert self.pp_handler is not None
             old_broadcast_group = self.pp_handler.broadcast_group

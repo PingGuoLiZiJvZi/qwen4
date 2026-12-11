@@ -120,6 +120,16 @@ def _configure_backend(
             "clone_input": False,
             "clone_output": False,
         }
+        if ascend_compilation_config.enable_prefix_copy_reinplace:
+            # This hook runs after NGE records original mutated input placeholders.
+            # Applying it before _get_compiled_gm would hide the base mutation
+            # from the pinned SDK, whose discovery does not trace view aliases.
+            if hasattr(config, "post_grad_custom_post_pass"):
+                from vllm_ascend.compilation.passes.prefix_copy_reinplace import reinplace_prefix_copies
+
+                options["post_grad_custom_post_pass"] = reinplace_prefix_copies
+            else:
+                logger.warning_once("Prefix copy reinplace is unavailable in this graph backend; retaining original graph")
         if ascend_compilation_config.enable_static_kernel:
             options["static_kernel_compile"] = True
             # Set sym_range to limit static kernel compilation to specified batch sizes.
@@ -257,6 +267,7 @@ class AscendCompiler(CompilerInterface):
             "enable_npugraph_ex": ascend_compilation_config.enable_npugraph_ex,
             "enable_static_kernel": ascend_compilation_config.enable_static_kernel,
             "enable_super_kernel": ascend_compilation_config.enable_super_kernel,
+            "enable_prefix_copy_reinplace": ascend_compilation_config.enable_prefix_copy_reinplace,
         }
         logger.info("AscendCompiler hash factors: %s", factors)
         return factors

@@ -43,6 +43,7 @@ from vllm.model_executor.layers.vocab_parallel_embedding import (
 )
 from vllm.model_executor.utils import set_weight_attrs
 
+from vllm_ascend.ascend_config import get_ascend_config
 from vllm_ascend.distributed.parallel_state import (
     GroupCoordinator,
     get_embed_tp_group,
@@ -297,6 +298,22 @@ class AscendVocabParallelEmbedding(VocabParallelEmbedding):
         )
 
         self.update_param_tp_status()
+        self._small_query_fused_embedding = (
+            get_ascend_config().enable_small_query_fused_embedding
+            and self.parallel_mode is VocabParallelMode.STANDARD
+            and self.tp_size == 2
+            and self.embedding_dim == 2048
+            and params_dtype == torch.bfloat16
+            and quant_config is None
+            and type(self.quant_method) is UnquantizedEmbeddingMethod
+            and self.num_added_embeddings == 0
+            and self.shard_indices.num_org_vocab_padding == 0
+            and get_current_vllm_config().lora_config is None
+        )
+        if self._small_query_fused_embedding:
+            from vllm_ascend.ops.small_query_embedding import initialize_small_query_embedding
+
+            initialize_small_query_embedding(torch.device("npu", torch.npu.current_device()))
 
     def set_embedding_num_tokens_padded(self, num_tokens_padded: int) -> None:
         """Publish the padded batch length for lookup outside model forward."""
@@ -420,6 +437,17 @@ class AscendVocabParallelEmbedding(VocabParallelEmbedding):
         return output
 
     def _forward_standard(self, input_):
+        if self._small_query_fused_embedding and input_.ndim == 1 and input_.numel() in (1, 3):
+            # Opaque lookup preserves graph tracing; original TP consumer is below.
+            output_parallel = torch.ops.vllm.small_query_embedding(
+                input_, self.weight,
+                self.shard_indices.org_vocab_start_index,
+                self.shard_indices.org_vocab_end_index,
+            )
+            reduce_group = self.output_reduce_group
+            if reduce_group is None or reduce_group.world_size == 1:
+                return output_parallel
+            return torch.ops.vllm.all_reduce(output_parallel, reduce_group.unique_name)
         if self.tp_size > 1:
             # Build the mask.
             masked_input, input_mask = self._mask_input_for_vocab_range(

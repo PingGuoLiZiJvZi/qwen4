@@ -107,7 +107,7 @@ class AscendModelState(DefaultModelState):
         if getattr(get_ascend_config(), "enable_single_token_rope_prepare", False) is True and self.rope_state is not None:
             from vllm_ascend.ops.single_token_rope import SingleTokenRope
 
-            self._single_token_rope = SingleTokenRope()
+            self._single_token_rope = SingleTokenRope(device)
         self._offload_req_ids: CpuGpuBuffer | None = None
         self._offload_token_to_req: CpuGpuBuffer | None = None
         self._offload_pool_slots: CpuGpuBuffer | None = None

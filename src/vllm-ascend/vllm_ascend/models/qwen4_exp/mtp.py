@@ -256,6 +256,17 @@ class AscendQwen4ExpMTP(upstream_mtp.Qwen4ExpMTP):
             parent_hook()
         prepare_model_textgr_weights(self)
 
+    def get_top_tokens(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        shortlist = getattr(self, "draft_vocab_shortlist", None)
+        if shortlist is None:
+            return self.logits_processor.get_top_tokens(
+                self.lm_head, hidden_states, nan_as_neg_inf=True
+            )
+        return self.logits_processor.get_top_tokens(
+            shortlist.packed_head, hidden_states,
+            local_vocab_ids=shortlist.owner.global_ids, nan_as_neg_inf=True
+        )
+
     def embed_input_ids(
         self,
         input_ids: torch.Tensor,

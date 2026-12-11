@@ -180,6 +180,21 @@ class AscendSharedExperts:
         ascend_config = get_ascend_config()
         self.multistream_overlap = ascend_config.multistream_overlap_shared_expert
         self.fuse_shared_gate = getattr(ascend_config, "enable_shared_expert_gate_fusion", False) is True
+        self._small_query_shared_gate_tail = (
+            ascend_config.enable_small_query_shared_gate_tail
+            and self.fuse_shared_gate
+            and quant_type == QuantType.NONE
+            and not self.multistream_overlap
+            and moe_config.tp_group.world_size == 2
+            and moe_config.dp_group.world_size == 1
+            and moe_config.ep_size == moe_config.pcp_size == 1
+            and not moe_config.is_sequence_parallel
+            and torch.npu.get_device_name().startswith("Ascend910B4")
+        )
+        if self._small_query_shared_gate_tail:
+            from vllm_ascend.ops.small_query_shared_gate_tail import initialize_small_query_shared_gate_tail
+
+            initialize_small_query_shared_gate_tail(torch.device("npu", torch.npu.current_device()))
         self.weights_replicated = ascend_config.enable_shared_expert_dp
         self.finegrained_tp_group = None
         if shared_expert_tp_enable():
@@ -933,6 +948,22 @@ class AscendSharedExperts:
                 gate_layer = self.layer.expert_gate
                 weight = getattr(gate_layer, "weight", None)
                 routed_tensor, ready = routed_output
+                if getattr(self, "_small_query_shared_gate_tail", False):
+                    from vllm_ascend.ops.small_query_shared_gate_tail import (
+                        small_query_shared_gate_tail,
+                        supports_small_query_shared_gate_tail,
+                    )
+
+                    if (
+                        type(getattr(gate_layer, "quant_method", None)) is AscendUnquantizedLinearMethod
+                        and getattr(gate_layer, "bias", None) is None
+                        and not getattr(gate_layer, "precast_fp32_weight", False)
+                        and weight is not None
+                        and supports_small_query_shared_gate_tail(hidden_states, weight, shared_out, routed_tensor)
+                    ):
+                        if ready is not None:
+                            torch.npu.current_stream().wait_event(ready)
+                        return small_query_shared_gate_tail(hidden_states, weight, shared_out, routed_tensor)
                 if (
                     type(getattr(gate_layer, "quant_method", None)) is AscendUnquantizedLinearMethod
                     and getattr(gate_layer, "bias", None) is None

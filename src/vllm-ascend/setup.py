@@ -496,6 +496,7 @@ setup(
     ],
     packages=find_packages(exclude=("docs", "examples", "tests*", "csrc")),
     package_data={
+        "vllm_ascend": ["single_token_gbsa_metadata_templates.bin", "small_query_gbsa_metadata_templates.bin"],
         "vllm_ascend.observability.ms_metrics": ["config/*.yaml"],
     },
     python_requires=">=3.10",

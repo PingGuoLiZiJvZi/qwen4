@@ -30,6 +30,7 @@ def qsa_gbsa_attention(
     prepared_selection: tuple[torch.Tensor, torch.Tensor] | None = None,
     *,
     prepared_metadata_binding: object | None = None,
+    saved_selection_templates: bool = False,
     query_start_loc: torch.Tensor | None = None,
     max_query_len: int | None = None,
 ) -> torch.Tensor:
@@ -95,9 +96,15 @@ def qsa_gbsa_attention(
         # These outputs are passed from this same indexer invocation, never
         # cached in metadata or reused across MTP skip-topk steps.
         sparse_idx, sparse_count = prepared_selection
+        rows = query.shape[0]
+        small_query = (
+            get_ascend_config().enable_small_query_selection_tail
+            and query.shape == (3, 8, 256) and query.dtype == torch.bfloat16
+            and block_table.shape[0] == 1 and effective_max_query_len == 3
+        )
         if (prepared_metadata is None or query_start_loc is None or num_kv_heads != 1
-                or query.shape[0] != 1 or sparse_idx.shape != (1,1,512)
-                or sparse_count.shape != (1,1) or sparse_idx.dtype != torch.int32
+                or not (rows == 1 or small_query) or sparse_idx.shape != (1,rows,512)
+                or sparse_count.shape != (1,rows) or sparse_idx.dtype != torch.int32
                 or sparse_count.dtype != torch.int32
                 or any(t.device != query.device or not t.is_contiguous() for t in prepared_selection)):
             raise ValueError("Prepared native QSA selection does not match GBSA request layout")
@@ -115,6 +122,10 @@ def qsa_gbsa_attention(
         is_consistent_topk=False,
     )
     metadata = prepared_metadata
+    if metadata is None and saved_selection_templates:
+        from vllm_ascend.ops.single_token_gbsa_metadata_templates import maybe_saved_selection_metadata
+
+        metadata = maybe_saved_selection_metadata(query, sparse_idx, sparse_count, cu_q, kv_lengths, page_table)
     if metadata is None:
         metadata = generic_block_sparse_attention_metadata(
             sparse_idx,

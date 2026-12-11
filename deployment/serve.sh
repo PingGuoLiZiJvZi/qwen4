@@ -21,12 +21,18 @@ additional_flags=()
 if [[ -n "${ADDITIONAL_CONFIG:-}" ]]; then
   additional_flags=(--additional-config "$ADDITIONAL_CONFIG")
 fi
+speculative_config='{"method":"mtp","num_speculative_tokens":2}'
+if [[ "${QWEN4_DEV:-0}" == 1 ]]; then
+  speculative_config='{"method":"mtp","num_speculative_tokens":2,"use_local_argmax_reduction":true}'
+fi
 exec vllm serve /model "${additional_flags[@]}" "${compilation_flags[@]}" "${profiler_flags[@]}" \
   --host 0.0.0.0 --port 8000 \
   --served-model-name Qwen4-35B-A3B-Uncensored \
   --trust-remote-code --tokenizer-mode qwen4 \
   --dtype bfloat16 --kv-cache-dtype auto --mamba-ssm-cache-dtype bfloat16 \
   --tensor-parallel-size 2 \
+  --speculative-config "$speculative_config" \
+  --per-request-spec-decode-metrics detailed \
   --max-model-len "${MAX_MODEL_LEN:-32768}" \
   --max-num-seqs "${MAX_NUM_SEQS:-4}" --max-num-batched-tokens 2048 \
   --gpu-memory-utilization 0.90 \

@@ -20,19 +20,19 @@ from vllm_ascend.ascend_config import get_ascend_config
 _WORKSPACE_BYTES = 127075840
 
 
-def supports_native_gbsa(q, k, v, ids, count, metadata, cu, lengths, table, out) -> bool:
+def supports_native_gbsa(q, k, v, ids, count, metadata, cu, lengths, table, out, *, query_rows: int = 1) -> bool:
     tensors = (q, k, v, ids, count, metadata, cu, lengths, table, out)
     return bool(
         q.device.type == "npu"
         and all(t.device == q.device for t in tensors)
-        and q.shape == out.shape == (1, 8, 256)
+        and query_rows in (1, 3) and q.shape == out.shape == (query_rows, 8, 256)
         and q.dtype == k.dtype == v.dtype == out.dtype == torch.bfloat16
         and q.is_contiguous() and out.is_contiguous()
         and k.ndim == v.ndim == 4 and k.shape == v.shape
         and k.shape[0] > 0 and k.shape[1:] == (128, 1, 256)
         and k.stride() == v.stride() == (65536, 256, 256, 1)
         and v.data_ptr() - k.data_ptr() == 65536
-        and ids.shape == (1, 1, 512) and count.shape == (1, 1)
+        and ids.shape == (1, query_rows, 512) and count.shape == (1, query_rows)
         and metadata.shape == (1024,) and cu.shape == (2,)
         and lengths.shape == (1,) and table.shape == (1, 260)
         and ids.dtype == count.dtype == metadata.dtype == lengths.dtype == table.dtype == torch.int32
@@ -50,7 +50,9 @@ class NativeGbsa:
             raise RuntimeError(f"Missing {path}; rebuild native GBSA before enabling enable_native_gbsa")
         self.device = device
         self.provider_library = None
+        self.small_query_library = None
         self.provider_bindings: dict[int, object] = {}
+        self._next_joint_key = -1
         self.library = ctypes.CDLL(str(path))
         self.library.r45_launch.argtypes = [ctypes.c_void_p] * 13
         self.library.r45_launch.restype = ctypes.c_int
@@ -68,9 +70,16 @@ class NativeGbsa:
             self.provider_library.qwen4_gbsa_owned_provider_v1_launch.argtypes = [ctypes.c_void_p] * 13
             self.provider_library.qwen4_gbsa_owned_provider_v1_launch.restype = ctypes.c_int
 
-    def launch(self, q, k, v, ids, count, metadata, cu, lengths, table, out,
-               binding_key: int = 0) -> None:
-        stream = torch.npu.current_stream(self.device).npu_stream
+    def initialize_small_query_schedule(self) -> None:
+        if self.small_query_library is None:
+            if torch.npu.is_current_stream_capturing():
+                raise RuntimeError("Initialize small-query GBSA before capture")
+            path = Path(__file__).resolve().parents[1] / "libsmall_query_gbsa_provider_owned.so"
+            self.small_query_library = ctypes.CDLL(str(path))
+            self.small_query_library.small_query_gbsa_owned_launch.argtypes = [ctypes.c_void_p] * 13
+            self.small_query_library.small_query_gbsa_owned_launch.restype = ctypes.c_int
+
+    def _workspace(self, stream: int) -> torch.Tensor:
         workspace = self.stream_workspaces.get(stream)
         if workspace is None:
             if not self.stream_workspaces:
@@ -78,13 +87,19 @@ class NativeGbsa:
             else:
                 workspace = torch.empty(_WORKSPACE_BYTES, device=self.device, dtype=torch.uint8)
             self.stream_workspaces[stream] = workspace
+        return workspace
+
+    def launch(self, q, k, v, ids, count, metadata, cu, lengths, table, out,
+               binding_key: int = 0) -> None:
+        stream = torch.npu.current_stream(self.device).npu_stream
+        workspace = self._workspace(stream)
         launch = self.library.r45_launch
         binding = self.provider_bindings.get(binding_key)
         if (getattr(get_ascend_config(), "enable_provider_owned_gbsa_schedule", False) is True and self.provider_library is not None
                 and binding is not None):
             from vllm_ascend.ops.gbsa_provider_owner import owns_provider_metadata_binding
 
-            if owns_provider_metadata_binding(binding, metadata, cu, lengths):
+            if owns_provider_metadata_binding(binding, metadata, cu, lengths, query_rows=1):
                 launch = self.provider_library.qwen4_gbsa_owned_provider_v1_launch
         code = launch(
             stream, q.data_ptr(), k.data_ptr(), v.data_ptr(), ids.data_ptr(), count.data_ptr(),
@@ -93,6 +108,32 @@ class NativeGbsa:
         )
         if code:
             raise RuntimeError(f"Native GBSA launch failed: {code}")
+
+
+    def launch_small_query_if_owned(self, q, k, v, ids, count, metadata, cu, lengths, table, out,
+                                    binding_key: int) -> bool:
+        binding = self.provider_bindings.get(binding_key)
+        if self.small_query_library is None or binding is None:
+            return False
+        from vllm_ascend.ops.gbsa_provider_owner import owns_provider_metadata_binding
+
+        if not owns_provider_metadata_binding(binding, metadata, cu, lengths, query_rows=3):
+            if getattr(get_ascend_config(), "enable_small_query_gbsa_metadata_templates", False) is not True:
+                return False
+            from vllm_ascend.ops.small_query_gbsa_metadata_templates import owns_joint_metadata_binding
+
+            if not owns_joint_metadata_binding(binding, metadata, cu, lengths):
+                return False
+        stream = torch.npu.current_stream(self.device).npu_stream
+        workspace = self._workspace(stream)
+        code = self.small_query_library.small_query_gbsa_owned_launch(
+            stream, q.data_ptr(), k.data_ptr(), v.data_ptr(), ids.data_ptr(), count.data_ptr(),
+            metadata.data_ptr(), cu.data_ptr(), lengths.data_ptr(), table.data_ptr(),
+            out.data_ptr(), workspace.data_ptr(), None,
+        )
+        if code:
+            raise RuntimeError(f"Small-query native GBSA launch failed: {code}")
+        return True
 
 
 @lru_cache(maxsize=8)
@@ -109,6 +150,8 @@ def initialize_native_gbsa(device: torch.device) -> None:
         engine = _engine(device)
         if getattr(get_ascend_config(), "enable_provider_owned_gbsa_schedule", False) is True:
             engine.initialize_provider_schedule()
+            if getattr(get_ascend_config(), "enable_small_query_native_gbsa", False) is True:
+                engine.initialize_small_query_schedule()
 
 
 def _native_gbsa_out(
@@ -117,10 +160,20 @@ def _native_gbsa_out(
     lengths: torch.Tensor, table: torch.Tensor, out: torch.Tensor,
     binding_key: int = 0,
 ) -> None:
-    if (torch.npu.get_device_name(q.device).startswith("Ascend910B4")
+    if (binding_key >= 0 and torch.npu.get_device_name(q.device).startswith("Ascend910B4")
             and supports_native_gbsa(q, k, v, ids, count, metadata, cu, lengths, table, out)):
         _engine(q.device).launch(q, k, v, ids, count, metadata, cu, lengths, table, out, binding_key)
         return
+    config = get_ascend_config()
+    if (getattr(config, "enable_small_query_native_gbsa", False) is True
+            and getattr(config, "enable_provider_owned_gbsa_schedule", False) is True
+            and torch.npu.get_device_name(q.device).startswith("Ascend910B4")
+            and supports_native_gbsa(q, k, v, ids, count, metadata, cu, lengths, table, out, query_rows=3)
+            and _engine(q.device).launch_small_query_if_owned(
+                q, k, v, ids, count, metadata, cu, lengths, table, out, binding_key)):
+        return
+    if binding_key < 0:
+        raise RuntimeError("Unknown or invalid joint M3 consumer; retire its model graphs before fallback")
     # Same QSA GBSA contract as the existing caller. No eligibility data reads.
     torch.ops._C_ascend.npu_generic_block_sparse_attention_out(
         q.contiguous(), k, v, ids, count, [1, 4], out, metadata=metadata,
@@ -154,12 +207,50 @@ def register_provider_metadata_binding(binding: object) -> None:
     engine = _engine(binding.tensor.device)
     if engine.provider_library is None:
         raise RuntimeError("Provider-owned GBSA library was not initialized during loading")
+    if binding.query_rows == 3 and engine.small_query_library is None:
+        raise RuntimeError("Small-query GBSA library was not initialized during loading")
     engine.provider_bindings[binding.registry_key] = binding
+
+
+def allocate_joint_metadata_key(device: torch.device) -> int:
+    engine = _engine(device)
+    if engine.small_query_library is None or engine.provider_library is None:
+        raise RuntimeError("Initialize existing native M3 GBSA before consumer bootstrap")
+    key = engine._next_joint_key
+    engine._next_joint_key -= 1
+    return key
+
+
+def register_joint_metadata_binding(binding: object) -> None:
+    from vllm_ascend.ops.small_query_gbsa_metadata_templates import owns_joint_metadata_binding
+
+    if not owns_joint_metadata_binding(binding, binding.tensor):
+        raise ValueError("Unowned joint M3 consumer binding")
+    engine = _engine(binding.tensor.device)
+    if engine.small_query_library is None or engine.provider_library is None:
+        raise RuntimeError("Native M3 consumer was not initialized before capture")
+    if binding.registry_key in engine.provider_bindings:
+        raise RuntimeError("Joint M3 registry key already has an owner")
+    engine.provider_bindings[binding.registry_key] = binding
+
+
+def joint_metadata_binding_is_registered(binding: object) -> bool:
+    engine = _engine(binding.tensor.device)
+    return bool(engine.provider_library is not None and engine.small_query_library is not None
+                and engine.provider_bindings.get(binding.registry_key) is binding)
 
 
 def native_gbsa_out(q, k, v, ids, count, metadata, cu, lengths, table, out,
                     *, metadata_binding: object | None = None) -> None:
     # This scalar handle survives graph capture. Validation is inside the
     # existing opaque runtime, against the retained owner and exact metadata.
+    if getattr(metadata_binding, "joint_consumer", False) is True:
+        from vllm_ascend.ops.small_query_gbsa_metadata_templates import JointM3ConsumerBinding
+
+        if type(metadata_binding) is not JointM3ConsumerBinding:
+            raise ValueError("Unknown joint M3 binding type")
+        # These exact tensors and this key enter the main graph at dummy
+        # capture; changing the producer never changes the consumer operands.
+        metadata, cu, lengths = metadata_binding.tensor, metadata_binding.cu_q, metadata_binding.lengths
     key = getattr(metadata_binding, "registry_key", 0)
     torch.ops.vllm.qwen4_native_gbsa_out(q, k, v, ids, count, metadata, cu, lengths, table, out, key)

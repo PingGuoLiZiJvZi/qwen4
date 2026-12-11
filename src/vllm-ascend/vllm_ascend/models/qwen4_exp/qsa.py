@@ -556,9 +556,21 @@ class AscendQSAIndexer(upstream_indexer.QSAIndexer):
             positions = positions[..., :num_tokens]
             if prepared_input is not None:
                 prepared_input = qsa_dynamic_quant_prefix(prepared_input, num_tokens)
+        cache_prepared = False
         if projected_index_query is None or projected_index_key is None:
             projection_input = hidden_states if prepared_input is None else prepared_input
-            query, token_k = self.project_qk(projection_input, positions)
+            if (
+                get_ascend_config().enable_small_query_indexer_prepare
+                and not pcp_active and not self.skip_topk and num_tokens == 3
+            ):
+                # Project once. A rejected native ABI reuses this same tensor.
+                qk = self._project_indexer_qk(projection_input)
+                query = self._try_small_query_indexer_prepare(qk, positions, raw_metadata, compressed_metadata)
+                cache_prepared = query is not None
+                if not cache_prepared:
+                    query, token_k = self._normalize_projected_qk(qk, positions)
+            else:
+                query, token_k = self.project_qk(projection_input, positions)
         else:
             query, token_k = projected_index_query, projected_index_key
             if not pcp_active:
@@ -567,13 +579,14 @@ class AscendQSAIndexer(upstream_indexer.QSAIndexer):
                 # project_qk path's trimmed input contract without a device copy.
                 query = query[:num_tokens]
                 token_k = token_k[:num_tokens]
-        self._update_and_compress(
-            token_k,
-            positions,
-            raw_metadata,
-            compressed_metadata,
-            pcp_payload=indexer_pcp_payload,
-        )
+        if not cache_prepared:
+            self._update_and_compress(
+                token_k,
+                positions,
+                raw_metadata,
+                compressed_metadata,
+                pcp_payload=indexer_pcp_payload,
+            )
 
         if self.skip_topk:
             if out is None:
@@ -600,10 +613,55 @@ class AscendQSAIndexer(upstream_indexer.QSAIndexer):
         hidden_states: torch.Tensor | PreparedLinearInput,
         positions: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
+        qk = self._project_indexer_qk(hidden_states)
+        return self._normalize_projected_qk(qk, positions)
+
+    def _project_indexer_qk(self, hidden_states: torch.Tensor | PreparedLinearInput) -> torch.Tensor:
         if isinstance(hidden_states, PreparedLinearInput):
-            qk = self.index_qk_proj.quant_method.apply(self.index_qk_proj, hidden_states)
-        else:
-            qk, _ = self.index_qk_proj(hidden_states)
+            return self.index_qk_proj.quant_method.apply(self.index_qk_proj, hidden_states)
+        qk, _ = self.index_qk_proj(hidden_states)
+        return qk
+
+    def _try_small_query_indexer_prepare(
+        self,
+        qk: torch.Tensor,
+        positions: torch.Tensor,
+        raw_metadata: QSAIndexerMetadataProtocol,
+        compressed_metadata: QSAIndexerMetadataProtocol,
+    ) -> torch.Tensor | None:
+        # The existing builder establishes one consecutive suffix and its live
+        # ring/page slots. No tensor value is read back to the host here.
+        if not (
+            self.index_n_heads == 4 and self.index_kv_heads == 1
+            and self.index_head_dim == 128 and self.compress_ratio == 4
+            and self.indexer_dtype == torch.bfloat16
+            and raw_metadata.num_actual_tokens == compressed_metadata.num_actual_tokens == 3
+            and raw_metadata.seq_lens.shape == compressed_metadata.seq_lens.shape == (1,)
+            and getattr(raw_metadata, "max_query_len", 0) == 3
+            and getattr(raw_metadata, "pcp_context", None) is None
+            and getattr(compressed_metadata, "pcp_context", None) is None
+            and self.raw_key_cache.rope_position_cache is not None
+            and getattr(self.rotary_emb, "rotary_dim", None) == 64
+            and getattr(self.rotary_emb, "is_neox_style", False)
+            and getattr(self.rotary_emb, "mrope_interleaved", False)
+            and list(getattr(self.rotary_emb, "mrope_section", None) or ()) == [11, 11, 10]
+        ):
+            return None
+        from vllm_ascend.ops.small_query_indexer_prepare import maybe_small_query_indexer_prepare
+
+        rotary = self.rotary_emb._match_cos_sin_cache_dtype(qk)
+        return maybe_small_query_indexer_prepare(
+            qk, self.q_layernorm.weight, self.k_layernorm.weight, rotary, positions,
+            raw_metadata.logical_positions, raw_metadata.token_to_req,
+            raw_metadata.query_start_loc, raw_metadata.block_table,
+            raw_metadata.slot_mapping, compressed_metadata.slot_mapping,
+            self.raw_key_cache.kv_cache, self.compressed_key_cache.kv_cache,
+            self.q_layernorm.variance_epsilon, self.k_layernorm.variance_epsilon,
+        )
+
+    def _normalize_projected_qk(
+        self, qk: torch.Tensor, positions: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         q_raw, token_k = qk.split(
             (
                 self.index_n_heads * self.index_head_dim,
@@ -968,6 +1026,11 @@ class AscendQSAImpl(AttentionImplBase[Any]):
                 prepared_metadata=prepared,
                 prepared_selection=prepared_selection,
                 prepared_metadata_binding=prepared_binding,
+                saved_selection_templates=(
+                    getattr(layer, "_gbsa_saved_selection_templates", False)
+                    and getattr(layer.indexer, "skip_topk", False)
+                    and getattr(attn_metadata, "pcp_context", None) is None
+                ),
             )
             if getattr(attn_metadata, "pcp_full_graph", False):
                 result.masked_fill_(logical_positions[:num_tokens, None, None] < 0, 0)
@@ -1382,6 +1445,10 @@ class AscendQwen4ExpQSAAttention(upstream_qsa.Qwen4ExpQSAAttention):
             from vllm_ascend.ops.qwen4_decode_kernels import initialize_qwen4_decode_kernels
 
             initialize_qwen4_decode_kernels(torch.device("npu", torch.npu.current_device()))
+        if get_ascend_config().enable_small_query_indexer_prepare:
+            from vllm_ascend.ops.small_query_indexer_prepare import initialize_small_query_indexer_prepare
+
+            initialize_small_query_indexer_prepare(torch.device("npu", torch.npu.current_device()))
         if get_ascend_config().enable_native_qsa_main:
             from vllm_ascend.ops.qsa_main_prepare import initialize_qsa_main_prepare
 
@@ -1394,6 +1461,19 @@ class AscendQwen4ExpQSAAttention(upstream_qsa.Qwen4ExpQSAAttention):
             from vllm_ascend.ops.qsa_selection import initialize_qsa_selection
 
             initialize_qsa_selection(torch.device("npu", torch.npu.current_device()))
+        if get_ascend_config().enable_small_query_selection_tail:
+            from vllm_ascend.ops.small_query_selection_tail import initialize_small_query_selection_tail
+
+            initialize_small_query_selection_tail(torch.device("npu", torch.npu.current_device()))
+        self._gbsa_saved_selection_templates = False
+        if get_ascend_config().enable_single_token_gbsa_metadata_templates:
+            from vllm_ascend.ops.single_token_gbsa_metadata_templates import (
+                initialize_saved_selection_metadata, saved_selection_context,
+            )
+
+            self._gbsa_saved_selection_templates = saved_selection_context(vllm_config)
+            if self._gbsa_saved_selection_templates:
+                initialize_saved_selection_metadata(torch.device("npu", torch.npu.current_device()))
         self.fuse_indexer_projection = False
         if vllm_config.parallel_config.prefill_context_parallel_size == 1:
             super().__init__(vllm_config=vllm_config, **kwargs)
@@ -1736,7 +1816,8 @@ class AscendQwen4ExpQSAAttention(upstream_qsa.Qwen4ExpQSAAttention):
         # Keep selection and optional GBSA row outputs from this invocation
         # together; the existing main K/V store transaction stays in place.
         prepare_gbsa_selection = bool(
-            get_ascend_config().enable_native_qsa_selection
+            (get_ascend_config().enable_native_qsa_selection
+             or get_ascend_config().enable_small_query_selection_tail)
             and pcp_context is None and not self.indexer.skip_topk
             and getattr(main_metadata, "qsa_request_plan", None) is None
             and getattr(main_metadata, "qsa_request_cu_q", None) is not None

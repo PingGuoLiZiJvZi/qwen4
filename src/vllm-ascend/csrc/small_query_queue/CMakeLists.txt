@@ -1,0 +1,7 @@
+add_library(small_query_queue_bridge SHARED bridge.cpp)
+target_compile_features(small_query_queue_bridge PRIVATE cxx_std_17)
+target_include_directories(small_query_queue_bridge PRIVATE ${TORCH_INCLUDE_DIRS} ${TORCH_NPU_PATH}/include ${ASCEND_HOME_PATH}/include)
+target_link_directories(small_query_queue_bridge PRIVATE ${TORCH_NPU_PATH}/lib ${ASCEND_HOME_PATH}/lib64)
+target_link_libraries(small_query_queue_bridge PRIVATE ${TORCH_LIBRARIES} torch_npu small_query_draft_gather single_token_rope)
+set_target_properties(small_query_queue_bridge PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
+install(TARGETS small_query_queue_bridge DESTINATION ${VLLM_ASCEND_INSTALL_PATH})

@@ -47,6 +47,14 @@ if ! sudo -n docker run --rm --name qwen4-ops-build \
     python3 -m pip install -v --no-build-isolation --no-deps --no-cache-dir -e .
     nm -D --defined-only vllm_ascend/libqwen4_gbsa_provider_owned.so |
       grep " qwen4_gbsa_owned_provider_v1_launch$" >/dev/null
+    nm -D --defined-only vllm_ascend/libsmall_query_gbsa_provider_owned.so |
+      grep " small_query_gbsa_owned_launch$" >/dev/null
+    # Verify the exactly-three-row projection library before any service restart.
+    nm -D --defined-only vllm_ascend/libdense_small_query.so |
+      grep " small_query_dense_launch$" >/dev/null
+    # Verify the opt-in three-row integer selection tail before any service restart.
+    nm -D --defined-only vllm_ascend/libsmall_query_selection_tail.so |
+      grep " small_query_selection_tail_launch$" >/dev/null
     # Verify the independent balanced dense library before any service restart.
     nm -D --defined-only vllm_ascend/libsingle_token_balanced_dense_gemv.so |
       grep " single_token_balanced_dense_gemv_launch$" >/dev/null
@@ -55,10 +63,36 @@ if ! sudo -n docker run --rm --name qwen4-ops-build \
       grep " joint_expert_down_raw_launch$" >/dev/null
     nm -D --defined-only vllm_ascend/libjoint_expert_gemv.so |
       grep " joint_expert_gate_raw_launch$" >/dev/null
+    # The sole NZ expert owner needs both tested M1 compatibility entries.
+    nm -D --defined-only vllm_ascend/libr113_expert_nz.so |
+      grep " r113_joint_gate_nz_launch$" >/dev/null
+    nm -D --defined-only vllm_ascend/libr113_expert_nz.so |
+      grep " r113_joint_down_nz_launch$" >/dev/null
+    nm -D --defined-only vllm_ascend/libm3_li_prepare.so |
+      grep " m3_li_prepare_launch$" >/dev/null
     nm -D --defined-only vllm_ascend/libsingle_qsa_metadata.so |
       grep " single_qsa_metadata_v2_launch$" >/dev/null
+    nm -D --defined-only vllm_ascend/libsmall_query_gbsa_metadata_templates.so |
+      grep " small_query_gbsa_metadata_select_launch$" >/dev/null
+    echo "2a682c5ce4660c444b05b78bee5411dd61d9afedd0bdb41453eca089cc90a7b4  vllm_ascend/small_query_gbsa_metadata_templates.bin" |
+      sha256sum --check --status
+    nm -D --defined-only vllm_ascend/libsingle_token_gbsa_metadata_templates.so |
+      grep " single_token_gbsa_metadata_select_launch$" >/dev/null
+    echo "c7ca13d5bf3e7f5ce3111cd8dc11008ecd865c261d2b36519caf3d415d8e1456  vllm_ascend/single_token_gbsa_metadata_templates.bin" |
+      sha256sum --check --status
     nm -D --defined-only vllm_ascend/libqwen4_moe_complete_tail.so |
       grep " qwen4_moe_complete_tail_v1_launch$" >/dev/null
+    nm -D --defined-only vllm_ascend/libm3_shared_gate_tail.so |
+      grep " m3_shared_gate_tail_launch$" >/dev/null
+    nm -D --defined-only vllm_ascend/libm3_peer_sum.so |
+      grep " m3_peer_sum_launch$" >/dev/null
+    nm -D --defined-only vllm_ascend/libsmall_query_embedding.so |
+      grep " small_query_embedding_launch$" >/dev/null
+    nm -D --defined-only vllm_ascend/libsmall_query_draft_gather.so |
+      grep " small_query_draft_gather_launch$" >/dev/null
+    nm -D --defined-only vllm_ascend/libsingle_token_rope.so |
+      grep " small_query_rope_v3_launch$" >/dev/null
+    test -f vllm_ascend/libsmall_query_queue_bridge.so
     # The packed GDN entry must be installed under its independent new name.
     nm -D --defined-only vllm_ascend/libqwen4_gdn_sigmoid_packed_chain.so |
       grep " qwen4_gdn_sigmoid_chain_v1_launch$" >/dev/null

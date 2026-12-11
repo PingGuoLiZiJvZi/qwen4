@@ -16,6 +16,7 @@ from vllm_ascend.ops.li_metadata_diagnostic import (
 )
 from vllm.utils.torch_utils import canonicalize_singleton_dim_strides
 
+from vllm_ascend.ascend_config import get_ascend_config
 from vllm_ascend.models.qwen4_exp.capabilities import use_qsa_hotpath
 from vllm_ascend.ops.triton.qwen4_exp.decode_indexer import (
     single_token_indexer as select_single_token_groups,
@@ -143,8 +144,6 @@ def qsa_select_paged_tokens_lightning_v2(
         )
         if prepared_selection is not None:
             return out, prepared_selection
-    if not hotpath:
-        out.fill_(-1)
     if (
         single_token_indexer and requests == 1
         and compress_ratio == 4 and block_topk == 512
@@ -189,6 +188,22 @@ def qsa_select_paged_tokens_lightning_v2(
             return_value=0,
             **common,
         )
+    if (
+        get_ascend_config().enable_small_query_selection_tail
+        and return_prepared_selection and not hotpath and main_key is None
+        and requests == 1 and rows == prepared_rows == 3
+        and compress_ratio == 4 and block_topk == 512
+    ):
+        from vllm_ascend.ops.small_query_selection_tail import maybe_small_query_selection_tail
+
+        prepared_selection = maybe_small_query_selection_tail(
+            query, groups.squeeze(1), attn_metadata.logical_positions[:rows], lengths,
+            attn_metadata.token_to_req[:rows], max_seq_len, out,
+        )
+        if prepared_selection is not None:
+            return out, prepared_selection
+    if not hotpath:
+        out.fill_(-1)
     pack_args = (
         groups.squeeze(1),
         attn_metadata.logical_positions[:rows],

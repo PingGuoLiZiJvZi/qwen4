@@ -52,9 +52,14 @@ def launches(monkeypatch):
     return mocks
 
 
-def set_config(monkeypatch, **kwargs):
+def set_config(monkeypatch, enable_greedy_speculative_resampling=False, **kwargs):
     config = RejectionSamplerConfig(**kwargs)
-    getter = MagicMock(return_value=SimpleNamespace(rejection_sampler_config=config))
+    getter = MagicMock(
+        return_value=SimpleNamespace(
+            rejection_sampler_config=config,
+            enable_greedy_speculative_resampling=enable_greedy_speculative_resampling,
+        )
+    )
     monkeypatch.setattr(utils, "get_ascend_config", getter)
     return getter
 
@@ -80,10 +85,19 @@ def test_worker_config_is_resolved_per_call(monkeypatch, inputs, launches):
 
 
 @pytest.mark.parametrize("enabled", [False, True])
+def test_greedy_resampling_uses_current_worker_config(monkeypatch, inputs, launches, enabled):
+    getter = set_config(monkeypatch, enable_greedy_speculative_resampling=enabled)
+    utils.rejection_sample(**inputs)
+    getter.assert_called_once_with()
+    assert launches["resample"].call_args.kwargs["enable_greedy_speculative_resampling"] is enabled
+
+
+@pytest.mark.parametrize("enabled", [False, True])
 def test_explicit_override_does_not_read_worker_config(monkeypatch, inputs, launches, enabled):
     getter = set_config(monkeypatch, enable_entropy_verify=not enabled)
     utils.rejection_sample(**inputs, use_entropy_verify=enabled, posterior_threshold=0.7, posterior_alpha=0)
     getter.assert_not_called()
+    assert launches["resample"].call_args.kwargs["enable_greedy_speculative_resampling"] is False
     assert launches["_probabilistic_rejection_kernel"].call_args.kwargs["USE_ENTROPY_VERIFY"] is enabled
     kwargs = launches["_probabilistic_rejection_kernel"].call_args.kwargs
     assert kwargs["POSTERIOR_THRESHOLD"] == (0.7 if enabled else 1.0)

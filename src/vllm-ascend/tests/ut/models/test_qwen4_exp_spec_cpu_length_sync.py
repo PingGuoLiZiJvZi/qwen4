@@ -173,3 +173,90 @@ def test_failed_snapshot_drain_keeps_policy_disabled(runner):
     with pytest.raises(RuntimeError, match="D2H failed"):
         runner.model_state.initialize_spec_cpu_length_sync(runner)
     assert runner.model_state.can_skip_spec_cpu_length_sync() is False
+
+
+def _owner_group(backend, builder):
+    return NS(backend=backend, get_metadata_builder=lambda _: object.__new__(builder))
+
+
+@pytest.mark.parametrize("draft_steps", [1, 2])
+def test_actual_mtp_qsa_indexer_gdn_inventory(runner, draft_steps):
+    from vllm_ascend.attention.gdn_attn_builder import (
+        AscendGDNAttentionBackend, AscendGDNAttentionMetadataBuilder,
+        AscendGDNHostMetadataBackend, AscendGDNHostMetadataBuilder,
+    )
+    from vllm_ascend.models.qwen4_exp.indexer_metadata import AscendQSAIndexerMetadataBuilder
+    from vllm_ascend.models.qwen4_exp.ple_metadata import AscendPLEBackend, AscendPLEMetadataBuilder
+    from vllm_ascend.models.qwen4_exp.qsa import AscendQSAIndexerBackend, AscendQSACompressedKeyBackend
+
+    main = runner.attn_groups[0][0]
+    raw = _owner_group(AscendQSAIndexerBackend, AscendQSAIndexerMetadataBuilder)
+    compressed = _owner_group(AscendQSACompressedKeyBackend, AscendQSAIndexerMetadataBuilder)
+    gdn = _owner_group(AscendGDNAttentionBackend, AscendGDNAttentionMetadataBuilder)
+    host = _owner_group(AscendGDNHostMetadataBackend, AscendGDNHostMetadataBuilder)
+    ple = _owner_group(AscendPLEBackend, AscendPLEMetadataBuilder)
+    runner.attn_groups = [[main, raw, compressed], [gdn, host], [ple]]
+    runner.speculator.attn_groups = [[main, raw, compressed]]
+    runner.speculator.num_speculative_steps = draft_steps
+    assert policy.can_skip_qwen_cpu_length_sync(runner) is True
+    runner.model_state.initialize_spec_cpu_length_sync(runner)
+    assert runner.model_state.can_skip_spec_cpu_length_sync() is True
+    runner.num_computed_tokens_stream.synchronize.assert_called_once_with()
+
+
+@pytest.mark.parametrize("owner", ["target", "draft"])
+def test_unknown_indexer_builder_still_requires_exact_counts(runner, owner):
+    from vllm_ascend.models.qwen4_exp.qsa import AscendQSAIndexerBackend
+    unknown = NS(backend=AscendQSAIndexerBackend, get_metadata_builder=lambda _: object())
+    target = runner if owner == "target" else runner.speculator
+    target.attn_groups[0].append(unknown)
+    assert policy.can_skip_qwen_cpu_length_sync(runner) is False
+
+
+@pytest.mark.parametrize("draft_steps", [1, 2])
+@pytest.mark.parametrize("circular", [True, False])
+def test_indexer_optimistic_cpu_bound_preserves_exact_device_metadata(draft_steps, circular):
+    from vllm.v1.attention.backend import CommonAttentionMetadata
+    from vllm_ascend.models.qwen4_exp.indexer_metadata import AscendQSAIndexerMetadataBuilder
+
+    rows = draft_steps + 1
+    exact_length = 4097
+    starts = torch.tensor([0, rows], dtype=torch.int32)
+    sequence = torch.tensor([exact_length], dtype=torch.int32)
+    table = torch.arange(1, 65, dtype=torch.int32).view(1, -1)
+
+    def build(host_bound):
+        # CPU representation of the device tensors; cached row mapping avoids
+        # Triton launches in this CPU-only metadata contract test.
+        common = CommonAttentionMetadata(
+            query_start_loc=starts, query_start_loc_cpu=starts.clone(),
+            seq_lens=sequence, num_reqs=1, num_actual_tokens=rows,
+            max_query_len=rows, max_seq_len=host_bound,
+            block_table_tensor=table, slot_mapping=torch.arange(rows, dtype=torch.int64),
+            seq_lens_cpu_upper_bound=torch.tensor([host_bound], dtype=torch.int32),
+            is_prefilling=torch.tensor([False]),
+            _token_to_req_indices_cache=torch.zeros(rows, dtype=torch.int32),
+        )
+        builder = object.__new__(AscendQSAIndexerMetadataBuilder)
+        builder.reorder_batch_threshold = rows
+        builder.is_circular_buffer = circular
+        builder.compress_ratio = 1 if circular else 4
+        builder.storage_block_size = 8 if circular else 32
+        builder.kv_cache_spec = NS(block_size=8)
+        builder.request_capacity = 4
+        builder.token_to_req_buffer = torch.empty(8, dtype=torch.int32)
+        builder.logical_positions_buffer = torch.empty(8, dtype=torch.int64)
+        builder.visible_blocks_buffer = torch.empty(8, dtype=torch.int32)
+        builder.slot_mapping_buffer = torch.empty(8, dtype=torch.int64)
+        builder.k_work_metadata_buffer = torch.empty(8, 2, dtype=torch.int32) if not circular else torch.empty(0, 2, dtype=torch.int32)
+        return builder.build(0, common)
+
+    exact = build(exact_length)
+    optimistic = build(exact_length + draft_steps + 4)
+    assert exact.num_decodes == optimistic.num_decodes == 1
+    assert exact.decode_query_len == optimistic.decode_query_len == rows
+    assert optimistic.seq_lens.data_ptr() == sequence.data_ptr()
+    for field in ("token_to_req", "logical_positions", "visible_blocks", "slot_mapping", "k_work_metadata"):
+        torch.testing.assert_close(getattr(exact, field), getattr(optimistic, field), rtol=0, atol=0)
+    torch.testing.assert_close(optimistic.logical_positions,
+        torch.arange(exact_length - rows, exact_length, dtype=torch.int64), rtol=0, atol=0)

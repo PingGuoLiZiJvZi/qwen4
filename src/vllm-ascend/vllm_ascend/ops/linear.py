@@ -54,6 +54,10 @@ from vllm_ascend.ops.single_token_balanced_dense_gemv import (
     get_single_token_balanced_dense_gemv,
     supports_single_token_balanced_dense_gemv,
 )
+from vllm_ascend.ops.small_query_dense_gemm import (
+    get_small_query_dense_gemm,
+    supports_small_query_dense_gemm,
+)
 from vllm_ascend.ops.linear_op import get_parallel_op, get_replicated_op
 from vllm_ascend.utils import ACL_FORMAT_FRACTAL_NZ, is_internal_npu_format, maybe_trans_nz, vllm_version_is
 from vllm_ascend.weight_switch import WeightSwitchGatherSpec, WeightSwitchMixin
@@ -73,6 +77,13 @@ def unquantized_gemm(
     bias: torch.Tensor | None = None,
 ) -> torch.Tensor:
     config = _optional_dense_config()
+    if (
+        getattr(config, "enable_small_query_dense_gemm", False) is True
+        and supports_small_query_dense_gemm(x, weight, bias)
+    ):
+        engine = get_small_query_dense_gemm(x.device)
+        if engine.supported_device:
+            return engine.project(x, weight)
     if (
         getattr(config, "enable_single_token_balanced_dense_gemv", False) is True
         and supports_single_token_balanced_dense_gemv(x, weight, bias)
@@ -182,6 +193,14 @@ class AscendUnquantizedLinearMethod(WeightSwitchMixin, UnquantizedLinearMethod):
                 config = _optional_dense_config()
                 shapes = list(getattr(config, "bf16_dense_nz_shapes", []))
                 native_dense_shape = (2048, 6144)
+                if (
+                    getattr(config, "enable_small_query_dense_gemm", False) is True
+                    and layer.weight.data.dtype == torch.bfloat16
+                    and layer.weight.data.ndim == 2
+                    and tuple(reversed(layer.weight.data.shape)) == native_dense_shape
+                    and get_small_query_dense_gemm(layer.weight.device).supported_device
+                ):
+                    shapes.append(native_dense_shape)
                 if (
                     getattr(config, "enable_single_token_balanced_dense_gemv", False) is True
                     and layer.weight.data.dtype == torch.bfloat16

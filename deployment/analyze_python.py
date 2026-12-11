@@ -20,9 +20,12 @@ for path in sorted(args.capture.glob('worker-*.json')):
         last = frames[sample[-1]]
         leaf[(last.get('file'), last['name'], last.get('line'))] += 1
         # One stack contributes once per frame location, including recursion.
-        for index in set(sample):
-            frame = frames[index]
-            inclusive[(frame.get('file'), frame['name'], frame.get('line'))] += 1
+        locations = {
+            (frames[index].get('file'), frames[index]['name'], frames[index].get('line'))
+            for index in sample
+        }
+        for location in locations:
+            inclusive[location] += 1
 
     def top(counter, count=25):
         return [{'file': key[0], 'function': key[1], 'line': key[2], 'samples': value,

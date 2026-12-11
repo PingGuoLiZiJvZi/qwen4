@@ -142,6 +142,17 @@ class PeerAllReduce:
         self._drain_pending = False
         self._local_address = self.local.value
         self._remote_address = self.remote.value
+        self._native_m3_sum = None
+        from vllm_ascend.ascend_config import get_ascend_config
+
+        try:
+            native_sum_enabled = get_ascend_config().enable_small_query_native_peer_sum
+        except RuntimeError:
+            native_sum_enabled = False  # Standalone original communicator needs no model config.
+        if native_sum_enabled:
+            from vllm_ascend.ops.small_query_peer_sum import initialize_small_query_peer_sum
+
+            self._native_m3_sum = initialize_small_query_peer_sum(torch.device("npu", self.device))
         peer_pending.set_materializer(self._materialize_pair)
         with _INSTANCES_LOCK:
             _INSTANCES.append(self)
@@ -196,7 +207,10 @@ class PeerAllReduce:
             local_address, remote_address = self._published_in_graph(tensor)
         else:
             local_address, remote_address = self._published_eager(tensor)
-        sum_peer_inputs(local_address, remote_address, output)
+        if self._native_m3_sum is not None and _in_graph_capture() and tensor.shape == (3, 2048):
+            self._native_m3_sum.sum_into(local_address, remote_address, output)
+        else:
+            sum_peer_inputs(local_address, remote_address, output)
         if not _in_graph_capture():
             self._read_done_eager()
         return output
