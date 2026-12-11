@@ -1,0 +1,57 @@
+{
+  "research_date_utc": "2026-12-11T07:47:06.103787+00:00",
+  "scope": "research_only_no_trace_capture",
+  "primary_sources": "source-urls.json",
+  "source_sha256": {
+    "speculators-dflash.md": "8233b3426cc357aac40476ce2fa842511999aa9078c6082f9d05c492f7ccb15a",
+    "dflash-readme.md": "9f006d231370598abad8876f59b5d9f6f0fbce20feb8d696c9de6a594d5a3163",
+    "dflash-model.py": "a001a79f20a93bd911d79dacccb747e39971409926986e0372b54b3fab5e5bfd",
+    "speculators-offline.md": "9740b18c8b2a24ea277441f990236818168c2aa379b997451821c3ba20409648",
+    "deepspec-qwen3.py": "c6059e6569078629a73351504ea6ef7237af0d2f414d13aa9047fa88a2ee21c9",
+    "deepspec-target-cache.py": "9a0c780d05228d10af0596fb1eb74d2351996620bd45ff44a3bb007a81582d85",
+    "deepspec-tree.json": "6b300bc95a214501b12f55a16a0bb96af4e0e22621c33be16c8467b8ea6caf33",
+    "deepspec-readme.md": "c9fd7eb6b162afaeb080c7f546260d23932295310aa1a0c1b0431d544cf0ba3b",
+    "speculators-offline.py": "6828016c8a7388f84e20cc7dda799a3128d60ff67dfde3edd6738ebd54f994a8",
+    "speculators-dflash-core.py": "6dac3da81e22502538649310f823f668d005ac96991df8120d921aaec521c9e3",
+    "speculators-hidden-source.py": "7e1221b94a102d607d911e44cf92cdf03f7ef33ed4abe5359b35c8b710f4f6fb",
+    "speculators-layers.md": "2d99f27400cd1bb82f9f74204d95bde1f100fec17ec290662a5c5c65c2cecefb",
+    "speculators-launch.md": "8971497667f8263a7ec4a8262487f17bd7129122e28363abba46c8e1eb146a2b",
+    "deepspec-data-readme.md": "0d7702da9db7b5c4a9c97e7a8b5d17bae1f632eecb989a95849539121160ea1a",
+    "deepspec-trainer.py": "5b271ec7dafa080b8f4d47d6aae46c561a6d85b1a3dec9970a6b936316dee730",
+    "deepspec-cache-generator.py": "d90c08ee8f89243dee38558b8e2a4153c85ff48c81d51866bfbef10960f64554",
+    "deepspec-loss.py": "2e91efcaff780eec0748ef3f6f0a31374f119f609c664cc79289fdd922335328",
+    "deepspec-modeling.py": "9ad90bcb926b32b5144e8a27816ef18b51e9e5ee083108c5fbd8f63bc92b3953"
+  },
+  "local_source_sha256": {
+    "Qwen4-35B-A3B-Uncensored/config.json": "14f1a7430d1af641c545ad54bff3c0541994dc5a8061cd58245ff6f484a0b1ba",
+    "deployment/serve.sh": "02668987d0fb53cbe880cc3825bfdd9dc95a751cc776de3d669fe072f8a8c2d3",
+    "config.env": "4ee5d4b6735e96663cb1cd05d177c03363309ea1614cdba3331dc3eff5d0aaac",
+    "src/vllm/vllm/models/qwen4_exp/amd/model.py": "4c4b686cf97d2c5256a2305602d8b585a9f9b60e3a7eac6e0b7d91b2b3fb737e",
+    "src/vllm-ascend/vllm_ascend/models/qwen4_exp/hc_fused.py": "e5a62fdca8df32a0fbf402b4063d83dbb184c143f47650ed69e06a7a064e1fa3",
+    "src/vllm-ascend/vllm_ascend/models/qwen4_exp/model.py": "7add461d091a74fc2120544d14cf0b6dbadda0eb35de61c26a6e34af26f72fe0",
+    "src/vllm/vllm/v1/worker/gpu/spec_decode/dflash/speculator.py": "509a4d2e84f41f3d0e60e23fca634bd0d48680740fc785af094724e55aed4a20"
+  },
+  "service_config_changed": false,
+  "inference_requests": 0,
+  "model_restarts": 0,
+  "training_runs": 0,
+  "qwen4_hidden_capture_implemented": false,
+  "proposed_raw_HC_shape": [
+    "T",
+    3,
+    4,
+    2048
+  ],
+  "proposed_head_input_shape": [
+    "T",
+    2048
+  ],
+  "dtype": "bfloat16",
+  "proposed_bytes_per_token_features": 53248,
+  "layer_ids_candidate_only": [
+    1,
+    19,
+    37
+  ],
+  "layer_semantics": "zero-based decoder block output after delayed HC combine is materialized"
+}

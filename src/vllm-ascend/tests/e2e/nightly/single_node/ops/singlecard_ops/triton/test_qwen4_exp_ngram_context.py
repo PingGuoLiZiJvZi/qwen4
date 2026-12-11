@@ -53,3 +53,50 @@ def test_graph_replay_reads_current_computed_lengths():
             if end + col - 2 >= 0:
                 expected[0, col] = history[2, end + col - 2]
         torch.testing.assert_close(context, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("capacity", [1, 4, 8])
+@pytest.mark.parametrize("width", [1, 2, 4])
+@torch.inference_mode()
+def test_first_prefill_and_padding_never_address_before_history(capacity, width):
+    """Run with PYTORCH_NPU_ALLOC_CONF=expandable_segments:True.
+
+    A large history starts a separately mapped allocator segment. Masked
+    history[-width:] from padded rows used to fault with 507035, although
+    the same gather appeared correct with the ordinary caching allocator.
+    """
+    eos = 248044
+    history = torch.zeros((8, 1048576), dtype=torch.int32, device="npu")
+    lengths = torch.zeros(8, dtype=torch.int32, device="npu")
+    # The first RequestState allocation pops the final free slot.
+    indices = torch.tensor([7], dtype=torch.int64, device="npu")
+    context = torch.empty((capacity, width), dtype=torch.int32, device="npu")
+    prepare_ngram_context(context, indices, lengths, history, 1, eos)
+    torch.npu.synchronize()
+    assert torch.equal(context.cpu(), torch.full((capacity, width), eos, dtype=torch.int32))
+
+    # The same fixed buffers must read real history after prefill / rollback.
+    history[7, :4] = torch.tensor([101, 102, 103, 104], dtype=torch.int32, device="npu")
+    for end in (1, 4, 0):
+        lengths[7] = end
+        prepare_ngram_context(context, indices, lengths, history, 1, eos)
+        expected = torch.full((capacity, width), eos, dtype=torch.int32)
+        for column in range(width):
+            position = end + column - width
+            if position >= 0:
+                expected[0, column] = 101 + position
+        torch.testing.assert_close(context.cpu(), expected, rtol=0, atol=0)
+
+
+@torch.inference_mode()
+def test_empty_history_without_live_requests_only_fills_padding():
+    context = torch.empty((8, 2), dtype=torch.int32, device="npu")
+    prepare_ngram_context(
+        context,
+        torch.empty(0, dtype=torch.int64, device="npu"),
+        torch.empty(0, dtype=torch.int32, device="npu"),
+        torch.empty((0, 0), dtype=torch.int32, device="npu"),
+        0,
+        248044,
+    )
+    assert torch.equal(context.cpu(), torch.full((8, 2), 248044, dtype=torch.int32))

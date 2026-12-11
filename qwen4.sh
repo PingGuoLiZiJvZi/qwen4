@@ -6,6 +6,8 @@ case "${1:-help}" in
   dev) shift; export QWEN4_DEV=1; exec ./deployment/start.sh "$@" ;;
   profile) shift; exec ./profile.sh "$@" ;;
   test) shift; exec ./test.sh "$@" ;;
+  trace) shift; exec python3 -B ./deployment/dflash_trace/launch.py "$@" ;;
+  chat) shift; exec python3 -B -u ./deployment/chat.py "$@" ;;
   rebuild) shift; exec ./rebuild.sh "$@" ;;
   source) exec ./deployment/export-source.sh ;;
   stop) exec sudo -n docker stop qwen4-bf16-tp2 ;;
@@ -13,5 +15,5 @@ case "${1:-help}" in
   logs) exec sudo -n docker logs -f --tail 100 qwen4-bf16-tp2 ;;
   status) exec sudo -n docker inspect qwen4-bf16-tp2 --format '{{json .State}}' ;;
   shell) exec sudo -n docker exec -it qwen4-bf16-tp2 bash ;;
-  *) echo 'Usage: ./qwen4.sh {start|dev|source|rebuild|test|profile|stop|remove|logs|status|shell}' ;;
+  *) echo 'Usage: ./qwen4.sh {start|dev|source|rebuild|test|chat|trace|profile|stop|remove|logs|status|shell}' ;;
 esac

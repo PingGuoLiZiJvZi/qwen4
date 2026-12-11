@@ -29,13 +29,21 @@ def _prepare_ngram_context_kernel(
     columns = offsets % context_width
     valid = rows < capacity
     live = valid & (rows < live_requests)
-    request = tl.load(request_indices + rows * request_stride, mask=live, other=0).to(tl.int64)
+    # Keep masked lanes' addresses inside the allocation too. On Ascend,
+    # masked scalar gathers can still touch a cache line under expandable
+    # segments; history[-1/-2] points into an unmapped page at the base.
+    index_row = tl.where(live, rows, 0)
+    request = tl.load(request_indices + index_row * request_stride, mask=live, other=0).to(tl.int64)
     request = tl.where(request < 0, request + history_rows, request)
-    end = tl.load(computed_lengths + request * lengths_stride, mask=live, other=0).to(tl.int64)
+    valid_request = live & (request >= 0) & (request < history_rows)
+    request = tl.where(valid_request, request, 0)
+    end = tl.load(computed_lengths + request * lengths_stride, mask=valid_request, other=0).to(tl.int64)
     position = end + columns - context_width
-    in_history = live & (position >= 0) & (position < history_columns)
-    tokens = tl.load(history + request * history_stride + position, mask=in_history, other=eos_token)
-    tl.store(context + rows * context_stride + columns, tokens, mask=valid)
+    in_history = valid_request & (position >= 0) & (position < history_columns)
+    safe_position = tl.where(in_history, position, 0)
+    tokens = tl.load(history + request * history_stride + safe_position, mask=in_history, other=eos_token)
+    output_row = tl.where(valid, rows, 0)
+    tl.store(context + output_row * context_stride + columns, tokens, mask=valid)
 
 
 def prepare_ngram_context(
@@ -62,6 +70,11 @@ def prepare_ngram_context(
         raise ValueError("computed length capacity is smaller than history request capacity")
     if any(t.device != context.device for t in (history, request_indices, computed_lengths)):
         raise ValueError("ngram preparation inputs must be on the same device")
+    if history.numel() == 0 or request_indices.numel() == 0:
+        if live_requests:
+            raise ValueError("live requests require nonempty token history and request indices")
+        context.fill_(eos_token)
+        return context
     from vllm_ascend.ops.single_token_ngram import maybe_native_ngram_context
 
     if maybe_native_ngram_context(context,request_indices,computed_lengths,history,live_requests,eos_token):

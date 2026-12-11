@@ -6,6 +6,9 @@
 
 接口：`http://127.0.0.1:8000/v1`。容器名：`qwen4-bf16-tp2`。
 
+2026-12-11 稳定性修复：修复了自研 n-gram 历史准备内核在 expandable segments 下对空历史/padding形成基址前地址的问题；设备真实首错为 `_prepare_ngram_context_kernel`，异步队列随后才在PLE conv报错。36项NPU回归、21220-token Anthropic请求、8并发、Claude Code/Codex实际读改跑工作流及4096＋4096已通过。当前保留1M上下文上限、并发上限8、BF16 TP2和MTP K=2；热测221.317tps。服务保留运行，详见[修复与验收记录](deployment/stability/20261211/调查记录.md)。
+
+
 完整方案与证据汇总见 [吞吐优化方案与Profile报告](吞吐优化方案与Profile报告.md)：保留实现、两卡decode时间组成、有效计算强度/HBM/流水计数、失败方案和复现入口。报告主体为r31历史快照，后续记录单独链接；最新正式结果为页首r130，本组结束后性能目标paused。
 
 历史 r113 正式结果为 **r113：BF16 TP2、MTP K=2、batch1、4096输入＋4096输出，204.926tps，TTFT971.2ms**，固定冷1热1、冷请求排除，较r108提高4.312%；prompt及冷热4096输出ID全同r01。K2共1408轮，平均推进2.90838token/轮，两个草稿位置累计接受率100.000%、90.838%。目标250tps尚未达到。合入M3 selection尾/prepare、provider-owned原生GBSA、原GMM sparse2描述及shared expert gate尾融合；各项整网收益未单独分离。详见[r113合批记录](deployment/optimization/r113-mtp-k2-native-fusions-batch/说明.md)及[正式结果](deployment/optimization/r113-mtp-k2-native-fusions-batch/result-summary.json)。
@@ -39,6 +42,8 @@
 ./qwen4.sh remove          # 删除已停止的容器，保留模型、源码和结果
 ./qwen4.sh shell           # 进入运行中的容器进行调试
 ./qwen4.sh rebuild         # 重编译 AscendC/C++ 算子；成功后恢复原来运行的服务为开发模式
+./qwen4.sh trace collect --help # DFlash训练特征采集：独立teacher，显式开启
+./qwen4.sh chat            # 终端多轮对话，每轮显示TTFT/TPS，不保存记录
 ./qwen4.sh test            # 固定 1 遍冷启动预热 + 1 遍热请求，仅统计热请求
 ./qwen4.sh test 3          # 固定 1 遍冷启动预热 + 3 遍串行热请求
 ./qwen4.sh profile start   # 为后续请求启用采集，按配置跳过/限制 step 数
@@ -51,6 +56,15 @@
 `start`、`dev` 都会创建容器；已有同名容器时需要先 `stop`、`remove`，再选择启动方式。基线和开发模式共用 NPU 10、11，不能同时运行。纯 Python 改动通常需要重启服务；编译算子修改需要重新编译。
 
 启动入口会在`config.env`的编译缓存目录下自动选择子目录：`dev`按两份Python包源码、Ascend包顶层本地算子`.so`及启动配置的内容生成指纹，`start`按实际镜像ID及启动配置生成指纹。源码、这些本地库或配置变化会使用新的编译缓存，未改变时复用；基线与开发图缓存互不混用。这样可避免重编译后继续读出旧执行图。
+
+## DFlash 训练 trace
+
+采集器已添加独立入口 `./qwen4.sh trace collect/replay/verify`，默认关闭，正常聊天不落盘。它生成真实 teacher 回答后按精确 token 回放，导出指定层物化后的 HC、最终 head 输入、mask、位置及版本指纹；采用独立卡和容器，不重启在线服务。用法、字段契约、存储预算和训练读取示例见 [采集器说明](deployment/dflash_trace/README.md)。 已通过46项CPU回归及真实双卡采集验收（2条、398 tokens、4个chunk），包含HC边界、head回读和跨chunk监督检查；在线服务未重启。详见 [采集验收记录](deployment/dflash_trace/validation/README.md)。
+
+```bash
+./qwen4.sh trace collect --devices 8,9 --input prompts.jsonl --output deployment/traces/train-v1
+./qwen4.sh trace verify --output deployment/traces/train-v1
+```
 
 ## 配置与修改入口
 
@@ -100,6 +114,21 @@ MTP固定配置位于`deployment/serve.sh`：`--speculative-config '{"method":"m
 `config.env`仅配置decode请求网格`[1]`，不混用deprecated的`cudagraph_capture_sizes`。K2的target与draft首步通常为M3，后续还有一个M1 draft；本次最终解析token网格为`[1,2,3,4]`，原生manager据请求网格选择M3 target/draft0与单个M1尾步。`enable_small_query_metadata_graph`默认关闭、本任务dev开启，只复用固定单request的LI/GBSA准备图，设备长度、位置、页表和回滚值仍随请求变化。`enable_small_query_embedding_graph`同样默认关闭、本任务dev开启，将固定三位置target文本embedding及TP SUM作为准备图重放，每轮动态token IDs经独立staging写入；draft embedding保持原模型图内路径。`enable_speculative_metadata_graph`默认关闭、本批dev开启，当前只接纳固定K2 target M3；每轮staging当前request mapping，原accepted/state/page/slot更新留在完整准备图内。`enable_small_query_dense_gemm`默认关闭、本批dev开启，仅替换已经局部实测通过的M3投影。旧单tokenRoPE marker分析不适用于MTP周期。
 
 结果保存到 `deployment/benchmarks/*.json`。`cold_run` 保存预热请求，`runs` 保存热请求，`summary` 汇总热请求；包含逐 chunk 到达时间和实际 token 数。按 Ctrl+C 会中断测试，保存未完成状态，不会停止模型服务。
+
+## chat：终端对话
+
+服务启动就绪后运行 `./qwen4.sh chat`，输入一行并回车即可流式对话。客户端连接现有服务，不启动或重启容器。多轮上下文仅保存在进程内存；`/clear` 清空上下文，`/exit`、Ctrl+D 或 Ctrl+C 退出（生成中 Ctrl+C 同样退出）。请求失败或中断的轮次不加入上下文。
+
+```bash
+./qwen4.sh chat
+./qwen4.sh chat --max-tokens 8192 --temperature 0.6
+```
+
+默认每轮最多4096输出token、temperature=0.6；正常EOS会结束生成。`test`使用temperature=0，若需对齐采样条件可运行`./qwen4.sh chat --temperature 0`，但输入内容、上下文长度及输出仍与固定基准不同，不能保证相同接受率或吞吐。可用 `--base-url http://127.0.0.1:8000/v1` 和 `--model` 指定服务及模型。思考内容以 `<think>` 显示，后续上下文保留用户输入和最终回答。
+
+每轮显示客户端TTFT（发出请求至首个生成token到达）、decode TPS及实际输入/输出token数；服务返回时另显示MTP K、平均推进量（含主模型token）、draft接受率和verify轮数。启动时显示实际temperature。按服务返回的真实token IDs计数，包含思考和控制token；TPS为首批到达后新增token数除以末批与首批的到达时间差，MTP一个事件中的多个token均计数，角色/空事件不计。只有一个token批次时显示N/A；缺失完整token IDs/usage时说明统计不可用，不以字符数估算。正常首批为1 token时与test的decode口径一致。多轮允许服务复用prefix cache，TTFT不能直接与固定长度test比较。
+
+客户端不保存对话、统计、token IDs或结果文件，也不使用输入历史文件；服务端现有的访问日志和缓存策略仍由服务配置控制。
 
 ## profile：固定配置与采集入口
 

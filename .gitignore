@@ -2,3 +2,10 @@
 */cache/*
 deployment/optimization/*
 deployment/profiles/*
+deployment/dflash_trace/__pycache__/*
+*.log
+deployment/dflash_trace/validation/
+deployment/traces
+deployment/stability
+deployment/diagnostics
+deployment/research/dflash-trace-20261211/sources

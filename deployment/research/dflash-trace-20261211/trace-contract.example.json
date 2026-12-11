@@ -1,0 +1,82 @@
+{
+  "status": "proposed_not_existing_trainer_format",
+  "schema_version": 1,
+  "dataset_manifest_fields": [
+    "target_checkpoint_identity",
+    "tokenizer_hash",
+    "chat_template_hash",
+    "model_config_hash",
+    "backend_source_identity",
+    "selected_layer_ids",
+    "layer_boundary_semantics",
+    "hc_representation",
+    "head_input_semantics",
+    "feature_dtype",
+    "tp_sp_layout",
+    "block_anchor_convention",
+    "mask_token_id",
+    "sampling_presets"
+  ],
+  "sample_tensor_fields": {
+    "token_ids": {
+      "shape": [
+        "T"
+      ],
+      "dtype": "int32"
+    },
+    "target_hc": {
+      "shape": [
+        "T",
+        "L",
+        4,
+        2048
+      ],
+      "dtype": "bfloat16"
+    },
+    "teacher_head_input": {
+      "shape": [
+        "T",
+        2048
+      ],
+      "dtype": "bfloat16"
+    },
+    "loss_mask": {
+      "shape": [
+        "T"
+      ],
+      "dtype": "uint8"
+    },
+    "position_ids": {
+      "shape": [
+        "position_axes",
+        "T"
+      ],
+      "dtype": "int64",
+      "note": "preserve actual model position layout/global offsets"
+    },
+    "document_offsets": {
+      "shape": [
+        "num_documents+1"
+      ],
+      "dtype": "int64"
+    }
+  },
+  "sample_metadata_fields": [
+    "sample_id",
+    "source_id",
+    "split",
+    "seq_len",
+    "prompt_boundaries",
+    "role_spans",
+    "reasoning_spans",
+    "sampling",
+    "finish_reason",
+    "truncation_policy",
+    "chunk_offsets",
+    "tensor_checksums"
+  ],
+  "labels_are_shifted_at_training_time": true,
+  "dense_attention_masks_saved": false,
+  "full_vocab_logits_saved": false,
+  "raw_chat_history_collected": false
+}

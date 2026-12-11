@@ -1,5 +1,7 @@
 当前正式最佳单次为 **r130：BF16 TP2、MTP K=2、batch1、4096输入＋4096输出，227.212616tps，TTFT961.664ms**（2026-12-11 UTC）。固定冷1热1、冷请求排除，prompt及冷热4096输出ID全同参考；较r125的224.131458tps提高1.375%。六项组件保持开启，target/MTP GBSA缓存与metadata对象隔离的启动故障已修复，服务保留运行。第一/第二草稿接受率100%/90.703%，engine平均接受长度2.907026。250tps尚差1.165910ms/轮；优化按用户要求暂停。详见[r130完整结果](deployment/optimization/r130-mtp-k2-batched-prepare/结果.md)与[启动故障修复](deployment/optimization/r130-mtp-k2-batched-prepare/启动故障与修复.md)。本版未新增profile，最近设备时间组成仍见[r125记录](deployment/optimization/r125-mtp-k2-full-vocab/profile-时间组成.md)。
 
+基准负载限制（2026-12-11离线核查）：r130正式热请求的4096个输出token只有29种token ID，整个输出严格由同一32-token片段重复128遍组成（lag32一致率100%）。输入本身也是重复工程文本的续写。该负载的MTP高接受率和227.212616tps只代表此固定重复负载，不能直接代表聊天或其它内容；与参考ID完全一致不等于生成内容质量已验证。此结论来自已有结果的离线分析，没有重新推理，也没有保存聊天内容。
+
 # Qwen4 BF16 TP2：当前吞吐优化方案与 Profile 报告
 
 > 历史 r113 正式结果为 **r113：BF16 TP2、MTP K=2、batch1、4096输入＋4096输出，204.926tps，TTFT971.2ms**，固定冷1热1、冷请求排除，较r108提高4.312%；prompt及冷热4096输出ID全同r01。K2共1408轮，平均推进2.90838token/轮，两个草稿位置累计接受率100.000%、90.838%。目标250tps尚未达到。合入M3 selection尾/prepare、provider-owned原生GBSA、原GMM sparse2描述及shared expert gate尾融合；各项整网收益未单独分离。详见[r113记录](deployment/optimization/r113-mtp-k2-native-fusions-batch/说明.md)。

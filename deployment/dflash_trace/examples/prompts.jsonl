@@ -1,0 +1,1 @@
+{"sample_id":"weather-example","source_id":"collector-example-v1","split":"train","messages":[{"role":"system","content":"你是一个有帮助的助手。"},{"role":"user","content":"请解释天气和气候的区别，并说明气温观测为何需要统一规范。"}],"chat_template_kwargs":{"enable_thinking":false},"max_tokens":64,"temperature":0}

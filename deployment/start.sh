@@ -15,10 +15,12 @@ else
 fi
 COMPILATION_CONFIG="$(python3 ./deployment/compilation-cache.py "${COMPILATION_CONFIG:-}" "$compilation_identity" "$@")"
 mkdir -p deployment/cache
+# Bind on all interfaces by default so reverse proxies reach the service through
+# the LAN/WireGuard address; set QWEN4_BIND_ADDR=127.0.0.1 for loopback-only.
 exec sudo -n docker run -d \
   --name qwen4-bf16-tp2 "${dev_flags[@]}" \
   --shm-size=16g \
-  -p 127.0.0.1:8000:8000 \
+  -p "${QWEN4_BIND_ADDR:-0.0.0.0}:8000:8000" \
   --device /dev/davinci10 --device /dev/davinci11 \
   --device /dev/davinci_manager --device /dev/devmm_svm --device /dev/hisi_hdc \
   -v /usr/local/Ascend/driver/lib64:/usr/local/Ascend/driver/lib64:ro \
