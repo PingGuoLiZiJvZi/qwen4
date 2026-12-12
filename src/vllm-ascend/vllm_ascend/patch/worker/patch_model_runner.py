@@ -33,7 +33,22 @@ def dispatch_cg_and_sync_dp(cudagraph_manager, num_reqs, num_tokens, uniform_tok
             vllm_config,
             get_ascend_config().enable_shared_expert_dp,
         )
-    return _dispatch_cg_and_sync_dp(cudagraph_manager, num_reqs, num_tokens, uniform_token_count, *args, **kwargs)
+    context_domain = kwargs.pop("context_domain", None)
+    try:
+        return _dispatch_cg_and_sync_dp(
+            cudagraph_manager, num_reqs, num_tokens, uniform_token_count,
+            *args, context_domain=context_domain, **kwargs,
+        )
+    except TypeError as exc:
+        if "context_domain" not in str(exc):
+            raise
+        # Older installed vLLM workers do not expose the new keyword. Keep
+        # startup compatible; the source-mounted manager still dispatches by
+        # domain when the matching worker module is loaded.
+        return _dispatch_cg_and_sync_dp(
+            cudagraph_manager, num_reqs, num_tokens, uniform_token_count,
+            *args, **kwargs,
+        )
 
 
 # Adapted from vLLM ced6857afa GPUModelRunner.initialize_kv_cache.

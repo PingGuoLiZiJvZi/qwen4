@@ -325,11 +325,33 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
             return False
         if not self._short_context_b1_runtime_supported():
             return True
-        return not short_context_dispatch_admitted(
-            batch_state, req_states, dummy_run=dummy_run, context_len=context_len,
-            num_reqs=num_reqs, num_tokens=num_tokens, uniform_token_count=uniform_token_count,
-            max_query_len=max_query_len,
-        )
+        # The bounded graph is used only for admitted <=32K requests.  A
+        # long-context B1 request has a separate generic_1m descriptor and
+        # must reach dispatch rather than being forced into eager execution.
+        return False
+
+    def decode_graph_context_domain(
+        self, batch_req_state, req_states, *, num_reqs, num_tokens,
+        uniform_token_count, max_query_len, dummy_run, context_len,
+    ) -> str | None:
+        """Return the metadata ABI domain used by a decode graph.
+
+        The bounded B1 graph owns only the <=32K native QSA/GBSA contract;
+        all other shapes use the generic domain.  This value is part of the
+        graph descriptor so equal batch shapes cannot cross-replay metadata.
+        """
+        if not getattr(self, "_short_context_b1_graph_enabled", False):
+            return None
+        if (num_reqs, num_tokens) != (1, 1):
+            return None
+        if short_context_dispatch_admitted(
+            batch_req_state, req_states, num_reqs=num_reqs,
+            num_tokens=num_tokens, uniform_token_count=uniform_token_count,
+            max_query_len=max_query_len, context_len=context_len,
+            dummy_run=dummy_run,
+        ):
+            return "short_32k"
+        return "generic_1m"
 
     def _short_context_b1_runtime_supported(self) -> bool:
         return (
@@ -354,6 +376,7 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
         short_context_b1 = (
             getattr(self, "_short_context_b1_graph_enabled", False)
             and (cudagraph_mode == CUDAGraphMode.FULL or for_capture)
+            and getattr(input_batch, "decode_context_domain", None) in (None, "short_32k")
             and (getattr(input_batch, "num_reqs_after_padding", None),
                  getattr(input_batch, "num_tokens_after_padding", None)) == (1, 1)
         )
@@ -361,7 +384,7 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
             if (
                 ubatch_idx != 0 or model_specific_attn_metadata is not None
                 or not self._short_context_b1_runtime_supported()
-                or not short_context_prepared_admitted(input_batch, for_capture=for_capture)
+                or (not for_capture and not short_context_prepared_admitted(input_batch, for_capture=False))
             ):
                 raise RuntimeError("B1 short-context graph requires a proved CPU sequence bound <=32768 before metadata build")
             domain = short_context_decode_domain(input_batch, self.vllm_config, for_capture=for_capture)
