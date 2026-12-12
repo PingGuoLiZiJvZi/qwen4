@@ -50,6 +50,8 @@ extern "C" __global__ __aicore__ void qsa_selection_native(GM_ADDR scores,GM_ADD
  GlobalTensor<int32_t> cg;cg.SetGlobalBuffer((__gm__ int32_t*)compact);
  SetFlag<HardEvent::S_MTE3>(0);WaitFlag<HardEvent::S_MTE3>(0);
  DataCopyPad(cg,fill,DataCopyExtParams{1,2051*4,0,0,0});
+ // Overlapping GM stores must finish in issue order (CANN DataCopy contract).
+ PipeBarrier<PIPE_MTE3>();
  if(groups)DataCopyPad(cg,indices.ReinterpretCast<int32_t>(),DataCopyExtParams{1,(uint32_t)groups*4,0,0,0});
  PipeBarrier<PIPE_ALL>();
  // Reproduce GBSA validity and ascending logical-group ordering, preserving
@@ -79,7 +81,10 @@ extern "C" __global__ __aicore__ void qsa_selection_native(GM_ADDR scores,GM_ADD
  Cast(finalIds,input,RoundMode::CAST_RINT,512);Duplicate(empty,-1,512);
  SetFlag<HardEvent::V_MTE3>(0);WaitFlag<HardEvent::V_MTE3>(0);
  GlobalTensor<int32_t> sp,ct;sp.SetGlobalBuffer((__gm__ int32_t*)sparse);ct.SetGlobalBuffer((__gm__ int32_t*)count);
- DataCopy(sp,empty,512);if(kept)DataCopyPad(sp,finalIds,DataCopyExtParams{1,kept*4,0,0,0});
+ DataCopy(sp,empty,512);
+ // Prevent the initial -1 fill from overwriting the later valid IDs.
+ PipeBarrier<PIPE_MTE3>();
+ if(kept)DataCopyPad(sp,finalIds,DataCopyExtParams{1,kept*4,0,0,0});
  countLocal.SetValue(0,kept);SetFlag<HardEvent::S_MTE3>(0);WaitFlag<HardEvent::S_MTE3>(0);
  DataCopyPad(ct,countLocal,DataCopyExtParams{1,4,0,0,0});PipeBarrier<PIPE_ALL>();
 }

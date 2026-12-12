@@ -74,6 +74,9 @@ class AscendUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod):
     _joint_moe_engine = None
     _joint_tail_engine = None
     _bf16_expert_nz_owner = None
+    _small_group_gmm_hint_enabled: bool = False
+    # B8 has the clearest paired gain; B2/B4 remain validation-only.
+    _small_group_gmm_hint_batches = (8,)
 
     def __init__(self, moe: FusedMoEConfig = None):
         super().__init__(moe=moe)
@@ -136,6 +139,12 @@ class AscendUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod):
 
                 self._joint_tail_engine = get_native_moe_tail(layer.w13_weight.device)
             self._bf16_expert_nz_owner = Bf16ExpertNzOwner.install(layer)
+            # The owner validator proves BF16/NZ, TP2/DP1/EP1/PCP1, no
+            # quantization/LoRA/EPLB/remapping/offload, H2048/I256/top8.
+            self._small_group_gmm_hint_enabled = (
+                getattr(config, "enable_small_query_gmm_expected_tokens", False) is True
+                and get_current_vllm_config().speculative_config is None
+            )
             self._joint_moe_engine = joint_engine
             self._cube_moe_engine = None
             logger.info_once(
@@ -429,6 +438,59 @@ class AscendUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod):
             return [w.transpose(1, 2) for w in weight]
         return weight.transpose(1, 2)
 
+    def _small_group_gmm_tuning_config(self, mlp_compute_input, hidden_states, weight):
+        """Metadata-only expected-token hint for the measured native GMM domain.
+
+        This changes only native tiling. It never reads device counts, narrows
+        the descriptor, changes router math, or replaces the grouped kernels.
+        """
+        owner = self._bf16_expert_nz_owner
+        layer = mlp_compute_input.layer
+        if not (
+            self._small_group_gmm_hint_enabled
+            and owner is not None
+            and layer is not None
+            and mlp_compute_input.lora_context is None
+            and self.lora_context is None
+            and not isinstance(weight, list)
+            and hidden_states.device.type == "npu"
+            and hidden_states.dtype == weight.dtype == torch.bfloat16
+            and hidden_states.device == weight.device
+            and hidden_states.ndim == 2
+            and hidden_states.shape[0] in tuple(8 * b for b in self._small_group_gmm_hint_batches)
+            and hidden_states.is_contiguous()
+        ):
+            return None
+        # Preserve precisely the descriptor ABI measured for each row count.
+        batch = hidden_states.shape[0] // 8
+        expected_group_type = 2 if batch in (2, 4) else 1
+        groups = mlp_compute_input.group_list
+        expected_group_shape = (256, 2) if expected_group_type == 2 else (256,)
+        if not (
+            mlp_compute_input.group_list_type == expected_group_type
+            and groups is not None
+            and groups.shape == expected_group_shape
+            and groups.dtype == torch.int64
+            and groups.device == hidden_states.device
+            and groups.is_contiguous()
+        ):
+            return None
+        if hidden_states.shape[1] == 2048:
+            physical = owner.gate_physical
+            shape, stride = (256, 2048, 512), (1048576, 1, 2048)
+        elif hidden_states.shape[1] == 256:
+            physical = owner.down_physical
+            shape, stride = (256, 256, 2048), (524288, 1, 256)
+        else:
+            return None
+        if not (
+            weight.shape == shape and weight.stride() == stride
+            and weight.storage_offset() == 0
+            and weight.data_ptr() == physical.data_ptr()
+        ):
+            return None
+        return [1]
+
     def apply_gmm1(self, mlp_compute_input: MoEMlpComputeInput):
         layer = mlp_compute_input.layer
         assert layer is not None
@@ -444,6 +506,9 @@ class AscendUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod):
             group_list_type=mlp_compute_input.group_list_type,
             group_type=0,
             group_list=mlp_compute_input.group_list,
+            tuning_config=self._small_group_gmm_tuning_config(
+                mlp_compute_input, hidden_states, w1
+            ),
         )[0]
 
         # MoE LoRA: only attempt injection when an adapter wraps this layer and
@@ -527,6 +592,9 @@ class AscendUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod):
                 group_list_type=mlp_compute_input.group_list_type,
                 group_type=0,
                 group_list=mlp_compute_input.group_list,
+                tuning_config=self._small_group_gmm_tuning_config(
+                    mlp_compute_input, hidden_states, w2
+                ),
             )[0]
         else:
             hidden_states = vector_output

@@ -1,0 +1,22 @@
+{
+  "date_utc": "2026-12-11T15:29:03.965377+00:00",
+  "scope": "planning evidence; no training or serving changes",
+  "files": {
+    "Qwen4-DFlash\u8bad\u7ec3\u5168\u6d41\u7a0b\u65b9\u6848.md": "96daf24385cb03ea18be749b9a6a7b456159df1d78fba39533aa41ec8c8e9f93",
+    "deployment/dflash_trace/README.md": "3b89823444784a5346f4fa207ef532d8c278493e1d820444436940823b1fd15e",
+    "deployment/dflash_trace/validation/README.md": "18748cb9a4c4a9183b25be10bb879496db4a17650d3de5e053c1dc1ec0f08d06",
+    "deployment/dflash_trace/validation/train-reader-smoke.json": "03e7e69c331e0cef889d53dffc2ad8de117fc761d5fc86169dcdce7e17a3f93f",
+    "deployment/dflash_trace/validation/teacher-data/manifest.json": "97086641a7cc3fdef85c12ef372110b9f4c58a7bf50dddd9bf16e2f57eb71d9f",
+    "deployment/dflash_trace/dataset.py": "7f53968f051d15d167bfb082b75fdff22717477b61ac499b66c45ce20ab3ad8a",
+    "deployment/dflash_trace/capture.py": "ba04b80fa9297edbe50a1529922a3e3864aabe4483ec0412f0954c834cb232c1",
+    "deployment/dflash_trace/runner.py": "62a4f775f2be20fbf43706395d9c10bdc7efb6d1302196c4132768f312c72f15",
+    "deployment/dflash_trace/launch.py": "b391c1f1ac78880a1dae18c6d55b6ebefe3e2a0e20d2793edaa8007bb8fd6112",
+    "src/vllm/vllm/model_executor/models/qwen3_dflash.py": "f772e476f12f1c43ed3894c8519bf3aafc718b7c297c59330d743a080ffbc91c",
+    "src/vllm/vllm/v1/worker/gpu/spec_decode/dflash/speculator.py": "509a4d2e84f41f3d0e60e23fca634bd0d48680740fc785af094724e55aed4a20",
+    "src/vllm-ascend/vllm_ascend/worker/v2/spec_decode/dflash/speculator.py": "42de3440185e2a773f6148a7842299579d3cd4cfead3c807430adb23ef2e5555",
+    "src/vllm/vllm/models/qwen4_exp/amd/model.py": "4c4b686cf97d2c5256a2305602d8b585a9f9b60e3a7eac6e0b7d91b2b3fb737e",
+    "src/vllm-ascend/vllm_ascend/models/qwen4_exp/model.py": "7add461d091a74fc2120544d14cf0b6dbadda0eb35de61c26a6e34af26f72fe0",
+    "README.md": "4a1a4c58edff0c5a8e2591b0ceb4fbeea183d949744c1fc8d63eac6d042545aa"
+  },
+  "model_config_sha256": "14f1a7430d1af641c545ad54bff3c0541994dc5a8061cd58245ff6f484a0b1ba"
+}

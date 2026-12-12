@@ -28,6 +28,11 @@ from vllm.v1.worker.gpu.mm.encoder_cache import EncoderCache
 from vllm_ascend.models.qwen4_exp.input_adapter import (
     Qwen4ExpPreparedInputAdapter,
 )
+from vllm_ascend.models.qwen4_exp.short_context_graph import (
+    short_context_b1_enabled,
+    short_context_dispatch_admitted,
+    short_context_prepared_admitted,
+)
 from vllm_ascend.worker.v2.model_states.mamba_hybrid import (
     AscendMambaHybridModelState,
 )
@@ -52,6 +57,7 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
     ) -> None:
         super().__init__(vllm_config, model, encoder_cache, device)
         self._embedding_graph = None
+        self._bucket_embedding_graphs = None
         self._small_query_embedding_graphs = {}
         from vllm_ascend.ascend_config import get_ascend_config
         from vllm_ascend.utils import embedding_tp_enable
@@ -75,6 +81,17 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
             from .decode_metadata_graph import SingleTokenMetadataGraph
 
             self._decode_metadata_graph = SingleTokenMetadataGraph()
+
+        self._ordinary_batch_metadata_graphs = None
+        if (
+            self._decode_metadata_graph is not None
+            and getattr(get_ascend_config(), "enable_small_query_metadata_graph", False) is True
+            and vllm_config.parallel_config.pipeline_parallel_size == 1
+            and not get_ascend_config().sparse_kv_offload_config.enabled
+        ):
+            from .batch_metadata_graph import OrdinaryBatchMetadataGraphs
+
+            self._ordinary_batch_metadata_graphs = OrdinaryBatchMetadataGraphs()
 
         self._mtp_full_prepare_graph = None
         speculative = vllm_config.speculative_config
@@ -110,7 +127,12 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
             embedding = getattr(getattr(language_model, "model", None), "embed_tokens", None)
             if embedding is not None and hasattr(embedding, "weight"):
                 if get_ascend_config().enable_embedding_graph:
+                    from .bucket_embedding_graph import make_bucket_embedding_graphs
+
                     self._embedding_graph = SingleTokenEmbeddingGraph(model.embed_input_ids, embedding)
+                    self._bucket_embedding_graphs = make_bucket_embedding_graphs(
+                        vllm_config, model.embed_input_ids, embedding,
+                    )
                 spec = vllm_config.speculative_config
                 if (
                     get_ascend_config().enable_small_query_embedding_graph
@@ -135,8 +157,30 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
         layers = get_layers_from_vllm_config(vllm_config, AscendQwen4ExpQSAAttention)
         self.qsa_prepared_input_adapter = Qwen4ExpPreparedInputAdapter(
             layers.values(), enable_joint_target=self._mtp_full_prepare_graph is not None,
+            vllm_config=vllm_config,
         )
         adapter = self.qsa_prepared_input_adapter
+        self._short_context_b1_graph_enabled = (
+            bool(adapter._layers) and self._short_context_b1_runtime_supported()
+            and short_context_b1_enabled(vllm_config, get_ascend_config(), CUDAGraphMode.FULL_DECODE_ONLY)
+        )
+        request_sizes = tuple(vllm_config.compilation_config.decode_cudagraph_capture_request_sizes or ())
+        if (
+            getattr(get_ascend_config(), "enable_small_query_metadata_graph", False) is True
+            and vllm_config.speculative_config is None
+            and vllm_config.lora_config is None
+            and vllm_config.kv_transfer_config is None
+            and vllm_config.parallel_config.prefill_context_parallel_size == 1
+            and vllm_config.parallel_config.decode_context_parallel_size == 1
+            and vllm_config.parallel_config.pipeline_parallel_size == 1
+            and vllm_config.parallel_config.data_parallel_size == 1
+            and not get_ascend_config().sparse_kv_offload_config.enabled
+            and vllm_config.compilation_config.cudagraph_mode == CUDAGraphMode.FULL_DECODE_ONLY
+            and request_sizes and all(int(size) > 0 for size in request_sizes)
+            and any(int(size) > 1 for size in request_sizes)
+            and adapter._layers
+        ):
+            adapter.configure_bucket_graphs(request_sizes)
         templates, joint = adapter._m3_gbsa_templates, adapter._m3_joint_owner
         if templates is not None and templates.available:
             model.register_buffer("_ascend_m3_gbsa_provider_templates", templates.bank, persistent=False)
@@ -161,9 +205,30 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
                     embedding.bind_preparation()
                     self._remote_ple_layers.append(layer)
 
+    def capture_inner_cudagraphs(
+        self, input_buffers, block_tables, attn_groups, kv_cache_config, stream=None,
+    ) -> None:
+        super().capture_inner_cudagraphs(input_buffers, block_tables, attn_groups, kv_cache_config, stream)
+        adapter = getattr(self, "qsa_prepared_input_adapter", None)
+        if adapter is not None:
+            adapter.capture_bucket_graphs(stream)
+        bank = getattr(self, "_bucket_embedding_graphs", None)
+        if bank is not None:
+            output = self.encoder_runner.inputs_embeds if self.supports_mm_inputs else self.inputs_embeds
+            bank.capture(input_buffers.input_ids, output, stream)
+
     def prepare_inputs_embeds(
         self, scheduled_encoder_inputs: dict[str, list[int]], input_batch: Any, req_states: Any
     ) -> torch.Tensor:
+        bank = getattr(self, "_bucket_embedding_graphs", None)
+        if (
+            bank is not None and not scheduled_encoder_inputs and self.prompt_embeds_state is None
+            and not torch.npu.is_current_stream_capturing()
+        ):
+            output = self.encoder_runner.inputs_embeds if self.supports_mm_inputs else self.inputs_embeds
+            prepared = bank.run(input_batch, output)
+            if prepared is not None:
+                return prepared
         graph = getattr(self, "_embedding_graph", None)
         if (
             graph is not None
@@ -246,15 +311,73 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
         model_inputs = super().prepare_dummy_inputs(num_reqs, num_tokens)
         positions = model_inputs.get("positions")
         if positions is not None:
-            self.qsa_prepared_input_adapter.prepare_positions(positions, num_tokens)
+            self.qsa_prepared_input_adapter.prepare_positions(positions, num_tokens, for_capture=True)
         for layer in self._remote_ple_layers:
             layer.ngram_embedding.clear_prepared_rows()
         return model_inputs
+
+    def requires_eager_decode_graph(
+        self, batch_state, req_states, *, num_reqs, num_tokens,
+        uniform_token_count, max_query_len, dummy_run=False, context_len=0,
+    ) -> bool:
+        """Keep long/unsupported B1 requests out of the restricted 32K graph."""
+        if not getattr(self, "_short_context_b1_graph_enabled", False) or (num_reqs, num_tokens) != (1, 1):
+            return False
+        if not self._short_context_b1_runtime_supported():
+            return True
+        return not short_context_dispatch_admitted(
+            batch_state, req_states, dummy_run=dummy_run, context_len=context_len,
+            num_reqs=num_reqs, num_tokens=num_tokens, uniform_token_count=uniform_token_count,
+            max_query_len=max_query_len,
+        )
+
+    def _short_context_b1_runtime_supported(self) -> bool:
+        return (
+            all(getattr(self, name, None) is None for name in (
+                "recoverssm", "device_metadata", "decoder_replay", "pcp_manager",
+                "_offload_request_states", "_offload_req_ids",
+            ))
+            and not getattr(self, "_xlite_graph_enabled", False)
+        )
 
     def prepare_attn(
         self, input_batch, cudagraph_mode, block_tables, slot_mappings,
         attn_groups, kv_cache_config, for_capture=False, ubatch_idx=0,
         model_specific_attn_metadata=None,
+    ) -> dict[str, Any]:
+        from .short_context_decode import (
+            short_context_decode_domain,
+            short_context_decode_scope,
+        )
+
+        domain = None
+        short_context_b1 = (
+            getattr(self, "_short_context_b1_graph_enabled", False)
+            and (cudagraph_mode == CUDAGraphMode.FULL or for_capture)
+            and (getattr(input_batch, "num_reqs_after_padding", None),
+                 getattr(input_batch, "num_tokens_after_padding", None)) == (1, 1)
+        )
+        if short_context_b1:
+            if (
+                ubatch_idx != 0 or model_specific_attn_metadata is not None
+                or not self._short_context_b1_runtime_supported()
+                or not short_context_prepared_admitted(input_batch, for_capture=for_capture)
+            ):
+                raise RuntimeError("B1 short-context graph requires a proved CPU sequence bound <=32768 before metadata build")
+            domain = short_context_decode_domain(input_batch, self.vllm_config, for_capture=for_capture)
+            if domain is None:
+                raise RuntimeError("B1 short-context graph rejected unsupported CPU/config metadata before build")
+        with short_context_decode_scope(domain):
+            return self._prepare_attn_scoped(
+                input_batch, cudagraph_mode, block_tables, slot_mappings, attn_groups,
+                kv_cache_config, for_capture, ubatch_idx, model_specific_attn_metadata,
+                short_context_cache_key=domain.cache_key if domain is not None else None,
+            )
+
+    def _prepare_attn_scoped(
+        self, input_batch, cudagraph_mode, block_tables, slot_mappings,
+        attn_groups, kv_cache_config, for_capture=False, ubatch_idx=0,
+        model_specific_attn_metadata=None, short_context_cache_key=None,
     ) -> dict[str, Any]:
         from .qsa import qsa_metadata_build_scope
 
@@ -276,7 +399,7 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
                 bootstrap = (joint_m3_capture_batch(batch, for_capture=for_capture)
                              and _target_builders(attn_groups) is not None)
             with adapter.m3_consumer_bootstrap_scope(bootstrap):
-                adapter.prepare_attention_metadata(metadata, full_graph=full_graph)
+                adapter.prepare_attention_metadata(metadata, full_graph=full_graph, for_capture=for_capture)
             return metadata
 
         mtp_cache = getattr(self, "_mtp_full_prepare_graph", None)
@@ -307,6 +430,32 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
                 return metadata
             mtp_cache.invalidate_for(attn_groups)
 
+        ordinary = getattr(self, "_ordinary_batch_metadata_graphs", None)
+        if ordinary is not None:
+            ordinary_inputs = None
+            if (
+                full_graph and not for_capture and ubatch_idx == 0
+                and model_specific_attn_metadata is None
+                and self._short_context_b1_runtime_supported()
+                and not torch.npu.is_current_stream_capturing()
+            ):
+                from .mtp_metadata_graph import inactive_kvpp_runtime
+
+                if inactive_kvpp_runtime(getattr(self, "kvpp_runtime", None)):
+                    ordinary_inputs = ordinary.prepare(
+                        self, input_batch, block_tables, slot_mappings,
+                        attn_groups, kv_cache_config,
+                    )
+            if ordinary_inputs is not None:
+                m1_cache = getattr(self, "_decode_metadata_graph", None)
+                if m1_cache is not None:
+                    m1_cache.invalidate()
+                metadata = ordinary.run(ordinary_inputs, build)
+                self.attn_metadata = metadata
+                self._decoder_replay_common_metadata = {}
+                return metadata
+            ordinary.invalidate()
+
         cache = getattr(self, "_decode_metadata_graph", None)
         eligible = None
         if (
@@ -327,7 +476,8 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
             metadata = build()
         else:
             key, inputs = eligible
-            key = (key, id(kv_cache_config), tuple(tuple(id(group) for group in groups) for groups in attn_groups))
+            key = (key, short_context_cache_key, id(kv_cache_config),
+                   tuple(tuple(id(group) for group in groups) for groups in attn_groups))
             metadata = cache.run(key, inputs, build)
             # Replay reuses host classification and persistent GPU buffers;
             # these are the only parent side effects on the admitted path.

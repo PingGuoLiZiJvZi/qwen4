@@ -59,6 +59,7 @@ from vllm_ascend.ops.small_query_dense_gemm import (
     supports_small_query_dense_gemm,
 )
 from vllm_ascend.ops.linear_op import get_parallel_op, get_replicated_op
+from vllm_ascend.ops.single_token_joint_gdn_input_projection import initialize_joint_gdn_input_weight
 from vllm_ascend.utils import ACL_FORMAT_FRACTAL_NZ, is_internal_npu_format, maybe_trans_nz, vllm_version_is
 from vllm_ascend.weight_switch import WeightSwitchGatherSpec, WeightSwitchMixin
 
@@ -229,6 +230,10 @@ class AscendUnquantizedLinearMethod(WeightSwitchMixin, UnquantizedLinearMethod):
                         logger.warning_once("NZ prepacking unavailable with the current internal-format setting; retaining ND.")
                 else:
                     layer.weight.data = maybe_trans_nz(layer.weight.data)
+        initialize_joint_gdn_input_weight(
+            layer, self,
+            enabled=getattr(_optional_dense_config(), "enable_single_token_joint_gdn_input_projection", False) is True,
+        )
 
     def apply(
         self,

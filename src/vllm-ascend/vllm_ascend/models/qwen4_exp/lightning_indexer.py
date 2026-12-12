@@ -189,6 +189,20 @@ def qsa_select_paged_tokens_lightning_v2(
             **common,
         )
     if (
+        get_ascend_config().enable_independent_qsa_selection_tail
+        and return_prepared_selection and not hotpath and main_key is None
+        and rows == requests == prepared_rows and rows in (2, 4, 8)
+        and compress_ratio == 4 and block_topk == 512
+    ):
+        from vllm_ascend.ops.independent_qsa_selection_tail import maybe_independent_qsa_selection_tail
+
+        prepared_selection = maybe_independent_qsa_selection_tail(
+            query, groups.squeeze(1), attn_metadata.logical_positions[:rows], lengths,
+            attn_metadata.token_to_req[:rows], max_seq_len, out, attn_metadata, cu_seqlens_q,
+        )
+        if prepared_selection is not None:
+            return out, prepared_selection
+    if (
         get_ascend_config().enable_small_query_selection_tail
         and return_prepared_selection and not hotpath and main_key is None
         and requests == 1 and rows == prepared_rows == 3

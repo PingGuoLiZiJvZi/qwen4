@@ -1,0 +1,28 @@
+[
+  {
+    "file": "sources/speculators-attention.py",
+    "url": "https://raw.githubusercontent.com/vllm-project/speculators/66722712003b270b07ac01af75ac73b3f521ccb6/src/speculators/models/dflash/attention.py",
+    "sha256": "d4e5814f9052c3504775b0dbdbe9994046de813062c41480d883c88b6f3540e6",
+    "bytes": 3491,
+    "status": "downloaded"
+  },
+  {
+    "file": "sources/speculators-backbone.py",
+    "url": "https://raw.githubusercontent.com/vllm-project/speculators/66722712003b270b07ac01af75ac73b3f521ccb6/src/speculators/models/dflash/backbone.py",
+    "status": "unavailable",
+    "error": "IncompleteRead(0 bytes read, 3870 more expected)"
+  },
+  {
+    "file": "sources/speculators-train.md",
+    "url": "https://raw.githubusercontent.com/vllm-project/speculators/66722712003b270b07ac01af75ac73b3f521ccb6/docs/user_guide/tutorials/train.md",
+    "sha256": "275dfb9a2715170e617595e3a8c3ec92ac43584350d389b02497f986446b51d7",
+    "bytes": 26896,
+    "status": "downloaded"
+  },
+  {
+    "file": "sources/dflash-paper.html",
+    "url": "https://arxiv.org/html/2602.06036v1",
+    "status": "unavailable",
+    "error": "IncompleteRead(310526 bytes read, 17332 more expected)"
+  }
+]

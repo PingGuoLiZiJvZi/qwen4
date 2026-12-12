@@ -2929,3 +2929,46 @@ def test_checkpoint_rows_match_non_spec_prefill_inputs(speculative):
     assert metadata.num_prefills == len(expected_rows)
     assert metadata.prefill_state_indices.numel() == len(expected_rows)
     assert metadata.prefill_query_start_loc.tolist() == expected_starts
+
+
+@pytest.mark.parametrize("live_reqs", range(1, 65))
+def test_no_mtp_decode_buckets_clear_inactive_recurrent_rows(live_reqs):
+    """Padded query rows must not inherit state from a larger prior batch."""
+    buckets = (2, 4, 8, 16, 24, 32, 48, 64)
+    config = _make_vllm_config(
+        max_num_seqs=64,
+        num_speculative_tokens=0,
+        cudagraph_mode=CUDAGraphMode.FULL_DECODE_ONLY,
+    )
+    config.compilation_config.max_cudagraph_capture_size = 64
+    spec = LegacyMambaSpec(block_size=16, shapes=((1,), (1,)), dtypes=(torch.float32,))
+    builders = [AscendGDNHostMetadataBuilder(spec, [f"layer{i}"], config, torch.device("cpu")) for i in range(2)]
+    pointers = [builder.non_spec_state_indices_tensor.data_ptr() for builder in builders]
+    for step, count in enumerate((live_reqs, 1, live_reqs)):
+        graph_rows = next(size for size in buckets if size >= count)
+        common = create_common_attn_metadata(
+            BatchSpec(seq_lens=[4097] * count + [0] * (graph_rows - count), query_lens=[1] * graph_rows),
+            16,
+            torch.device("cpu"),
+        )
+        common.num_actual_tokens = count
+        common.is_prefilling.zero_()
+        table = torch.arange(graph_rows, dtype=torch.int32).unsqueeze(1) + 10 + step * 100
+        common.block_table_tensor = table
+        for builder in builders:
+            builder.non_spec_state_indices_tensor.fill_(77)
+            builder.non_spec_query_start_loc.fill_(77)
+        source = builders[0].build(0, common, num_actual_reqs=count)
+        follower = builders[1].update_block_table(source, table + 200)
+        for group, metadata in enumerate((source, follower)):
+            expected_states = (table[:count, 0] + group * 200).tolist() + [NULL_BLOCK_ID] * (graph_rows - count)
+            assert metadata.num_decode_tokens == metadata.num_actual_tokens == count
+            assert metadata.non_spec_state_indices_tensor.tolist() == expected_states
+            assert metadata.non_spec_state_indices_tensor.data_ptr() == pointers[group]
+            conv = metadata.non_spec_decode_metadata.causal_conv1d
+            assert conv.cache_indices.tolist() == expected_states
+            assert conv.query_start_loc.tolist() == list(range(count + 1)) + [count] * (graph_rows - count)
+            assert metadata.non_spec_decode_metadata.actual_seq_lengths.tolist() == [0] + [1] * count + [0] * (
+                graph_rows - count
+            )
+        assert common.query_start_loc.tolist() == list(range(graph_rows + 1))

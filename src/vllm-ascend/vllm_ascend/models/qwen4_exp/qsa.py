@@ -94,6 +94,12 @@ from .qsa_projection_quant import (
     prepare_qsa_dynamic_quant,
     qsa_dynamic_quant_prefix,
 )
+from .short_context_decode import (
+    bounded_qsa_common_metadata,
+    bounded_qsa_page_table,
+    mark_short_context_metadata,
+    short_context_decode_active,
+)
 from .topk_buffer import share_topk_buffer
 
 if TYPE_CHECKING:
@@ -659,6 +665,23 @@ class AscendQSAIndexer(upstream_indexer.QSAIndexer):
             self.q_layernorm.variance_epsilon, self.k_layernorm.variance_epsilon,
         )
 
+    def _try_native_indexer_rows_norm(self, query, positions):
+        if not (getattr(self, "_ascend_native_indexer_norm_rows", False)
+                and query.ndim == 3 and query.shape[0] in (2, 4, 8)
+                and query.shape[1:] == (4, 128)
+                and self._fused_norm_rope_eligible(query, positions)):
+            return None
+        from vllm_ascend.ops.indexer_norm_rows import ordinary_indexer_norm_rows
+
+        if not ordinary_indexer_norm_rows(self._metadata(), query.shape[0]):
+            return None
+        cache = self.rotary_emb._match_cos_sin_cache_dtype(query)
+        return torch.ops.vllm.qwen4_indexer_norm_rows(
+            query, self.q_layernorm.weight, cache, positions,
+            self.q_layernorm.variance_epsilon,
+            list(self.rotary_emb.mrope_section) if positions.ndim == 2 else [],
+            self.rotary_emb.rotary_dim)
+
     def _normalize_projected_qk(
         self, qk: torch.Tensor, positions: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -670,7 +693,10 @@ class AscendQSAIndexer(upstream_indexer.QSAIndexer):
             dim=-1,
         )
         q = q_raw.reshape(-1, self.index_n_heads, self.index_head_dim)
-        if self._fused_norm_rope_eligible(q, positions):
+        native_q = self._try_native_indexer_rows_norm(q, positions)
+        if native_q is not None:
+            q = native_q
+        elif self._fused_norm_rope_eligible(q, positions):
             q = self._fused_norm_rope(q, self.q_layernorm, positions)
         else:
             # Reuse the already projected tensor, including prepared INT8 input.
@@ -1184,12 +1210,14 @@ class AscendQSAMetadataBuilder(upstream_qsa.Qwen4ExpQSAMetadataBuilder):
         *,
         for_capture: bool = False,
     ):
+        common_attn_metadata = bounded_qsa_common_metadata(common_attn_metadata, role="main")
         full_graph_mode = _qsa_full_graph_replay.get()
         pcp_context = getattr(common_attn_metadata, "pcp_context", None)
         full_pcp_graph = pcp_context is not None and common_attn_metadata.graph_pad_size >= 0
         if full_pcp_graph:
             common_attn_metadata = common_attn_metadata.replace(num_actual_tokens=common_attn_metadata.graph_pad_size)
         metadata = super().build(common_prefix_len, common_attn_metadata, fast_build or full_pcp_graph)
+        mark_short_context_metadata(metadata)
         metadata.pcp_full_graph = full_pcp_graph
         if pcp_context is not None and (full_pcp_graph or pcp_context.local_token_indices is not None):
             group = common_attn_metadata.pcp_cache_group_idx
@@ -1239,6 +1267,12 @@ class AscendQSAMetadataBuilder(upstream_qsa.Qwen4ExpQSAMetadataBuilder):
             ):
                 metadata.qsa_request_cu_q = common_attn_metadata.query_start_loc[: n + 1].to(torch.int64)
         return metadata
+
+    def update_block_table(self, metadata, blk_table, slot_mapping):
+        if short_context_decode_active() and (metadata.num_actual_tokens != 1 or metadata.max_query_len != 1):
+            raise RuntimeError("Bounded B1 QSA table update requires one physical query")
+        table = bounded_qsa_page_table(blk_table)
+        return mark_short_context_metadata(super().update_block_table(metadata, table, slot_mapping))
 
     def build_for_cudagraph_capture(self, common_attn_metadata: CommonAttentionMetadata):
         # Capture dummy metadata need not carry live phase flags. Explicitly
@@ -1441,6 +1475,17 @@ class AscendQwen4ExpQSAAttention(upstream_qsa.Qwen4ExpQSAAttention):
     """Qwen4Exp QSA owner bound to the Ascend implementation."""
 
     def __init__(self, *, vllm_config: VllmConfig, **kwargs) -> None:
+        native_indexer_norm_rows = False
+        if get_ascend_config().enable_small_query_native_indexer_norm:
+            from vllm_ascend.ops.indexer_norm_rows import initialize_indexer_norm_rows
+
+            native_indexer_norm_rows = initialize_indexer_norm_rows(
+                torch.device("npu", torch.npu.current_device()), vllm_config)
+        if get_ascend_config().enable_independent_qsa_selection_tail:
+            from vllm_ascend.ops.independent_qsa_selection_tail import initialize_independent_qsa_selection_tail
+
+            initialize_independent_qsa_selection_tail(
+                torch.device("npu", torch.npu.current_device()), vllm_config)
         if get_ascend_config().enable_native_qsa:
             from vllm_ascend.ops.qwen4_decode_kernels import initialize_qwen4_decode_kernels
 
@@ -1453,6 +1498,23 @@ class AscendQwen4ExpQSAAttention(upstream_qsa.Qwen4ExpQSAAttention):
             from vllm_ascend.ops.qsa_main_prepare import initialize_qsa_main_prepare
 
             initialize_qsa_main_prepare(torch.device("npu", torch.npu.current_device()))
+        self._independent_batch_main_prepare = (
+            get_ascend_config().enable_small_query_native_qsa_main is True
+            and vllm_config.speculative_config is None
+            and all(
+                getattr(vllm_config.parallel_config, field, None) == 1
+                for field in (
+                    "prefill_context_parallel_size", "decode_context_parallel_size",
+                    "pipeline_parallel_size", "data_parallel_size",
+                )
+            )
+        )
+        if self._independent_batch_main_prepare:
+            from vllm_ascend.ops.independent_batch_main_prepare import initialize_independent_batch_main_prepare
+
+            self._independent_batch_main_prepare = initialize_independent_batch_main_prepare(
+                torch.device("npu", torch.npu.current_device())
+            )
         if get_ascend_config().enable_native_gbsa:
             from vllm_ascend.ops.native_gbsa import initialize_native_gbsa
 
@@ -1488,6 +1550,7 @@ class AscendQwen4ExpQSAAttention(upstream_qsa.Qwen4ExpQSAAttention):
             super().__init__(vllm_config=local_config, **kwargs)
             # The raw/compressed cache owners were built by the same local constructor.
             self.indexer.configure_pcp_cache_backends(vllm_config)
+        self.indexer._ascend_native_indexer_norm_rows = native_indexer_norm_rows
         self.indexer._ascend_single_token_indexer = (
             get_ascend_config().enable_single_token_indexer is True
             and vllm_config.parallel_config.prefill_context_parallel_size == 1
@@ -1587,6 +1650,39 @@ class AscendQwen4ExpQSAAttention(upstream_qsa.Qwen4ExpQSAAttention):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
         # Separate measured B4 M=1 path; do not broaden the A3/A5 hotpath gate.
         section = getattr(self.rotary_emb, "mrope_section", None)
+        # Independent requests keep their own row/position strides. This entry
+        # is distinct from the retained M1 path and is disabled for MTP/PCP.
+        if (
+            getattr(self, "_independent_batch_main_prepare", False)
+            and not self.layer_name.startswith("mtp.")
+            and self.attn_output_gate
+            and self.num_heads == 8 and self.num_kv_heads == 1
+            and self.head_dim == 256 and self.q_size == 2048 and self.kv_size == 256
+            and self.q_norm.variance_epsilon == self.k_norm.variance_epsilon
+            and self.q_norm.weight.shape == self.k_norm.weight.shape == (256,)
+            and self.q_norm.weight.dtype == self.k_norm.weight.dtype == torch.bfloat16
+            and self.q_norm.weight.is_contiguous() and self.k_norm.weight.is_contiguous()
+            and qkv.ndim == 2 and qkv.shape[0] in (2, 4, 8) and qkv.shape[1] == 4608
+            and qkv.dtype == torch.bfloat16 and qkv.is_contiguous()
+            and positions.shape == (3, qkv.shape[0]) and positions.dtype == torch.int64
+            and 0 < positions.stride(0) < 2**32 and 0 < positions.stride(1) < 2**32
+            and getattr(self.rotary_emb, "rotary_dim", None) == 64
+            and getattr(self.rotary_emb, "is_neox_style", False)
+            and getattr(self.rotary_emb, "mrope_interleaved", False)
+            and section is not None and list(section) == [11, 11, 10]
+        ):
+            from vllm_ascend.ops import independent_batch_main_prepare  # registers opaque op
+
+            cache = self.rotary_emb._match_cos_sin_cache_dtype(qkv)
+            q, k, gate = torch.ops.vllm.qwen4_independent_batch_main_prepare(
+                qkv, self.q_norm.weight, self.k_norm.weight, cache, positions,
+                self.q_norm.variance_epsilon,
+            )
+            if gate_out is not None:
+                gate_out.copy_(gate.view_as(gate_out))
+                gate = gate_out.view(gate.shape)
+            return q, k, qkv[:, 4352:], gate
+
         if (
             get_ascend_config().enable_native_qsa_main
             and not self.layer_name.startswith("mtp.")
@@ -1817,7 +1913,8 @@ class AscendQwen4ExpQSAAttention(upstream_qsa.Qwen4ExpQSAAttention):
         # together; the existing main K/V store transaction stays in place.
         prepare_gbsa_selection = bool(
             (get_ascend_config().enable_native_qsa_selection
-             or get_ascend_config().enable_small_query_selection_tail)
+             or get_ascend_config().enable_small_query_selection_tail
+             or get_ascend_config().enable_independent_qsa_selection_tail)
             and pcp_context is None and not self.indexer.skip_topk
             and getattr(main_metadata, "qsa_request_plan", None) is None
             and getattr(main_metadata, "qsa_request_cu_q", None) is not None

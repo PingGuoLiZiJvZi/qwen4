@@ -25,7 +25,7 @@ from vllm_ascend.ops.triton.peer_all_reduce import publish_peer_input, sum_peer_
 
 _KEY_BYTES = 65
 _ALLOCATION_BYTES = 2 * 1024 * 1024
-_MAX_ELEMENTS = 8192
+_MAX_ELEMENTS = 64 * 2048
 _NOTIFY_DISABLE_PID_VALIDATION = 0x02
 _NOTIFY_ENABLE_PEER_ACCESS = 0x02
 _MEM_DISABLE_PID_VALIDATION = 0x01
@@ -39,8 +39,11 @@ _WAIT_TIMEOUT_MS = 30_000
 _GRAPH_SLOTS = 2
 _EAGER_SLOT = 2
 _SLOT_COUNT = 3
-# 8192 BF16 elements are 16 KiB; keep every slot independently aligned.
-_SLOT_STRIDE = 32 * 1024
+# One B64 hidden state is 256 KiB in BF16. The original 2 MiB allocation
+# accommodates all three independently aligned slots; Notify ordering is unchanged.
+_SLOT_STRIDE = 256 * 1024
+assert _SLOT_COUNT * _SLOT_STRIDE <= _ALLOCATION_BYTES
+assert _MAX_ELEMENTS * 2 <= _SLOT_STRIDE
 
 _INSTANCES: list["PeerAllReduce"] = []
 _INSTANCES_LOCK = threading.Lock()

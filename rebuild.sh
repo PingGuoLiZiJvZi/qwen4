@@ -49,15 +49,27 @@ if ! sudo -n docker run --rm --name qwen4-ops-build \
       grep " qwen4_gbsa_owned_provider_v1_launch$" >/dev/null
     nm -D --defined-only vllm_ascend/libsmall_query_gbsa_provider_owned.so |
       grep " small_query_gbsa_owned_launch$" >/dev/null
+    # The B8-only FD16 scheduler retains its independent stable C entry.
+    nm -D --defined-only vllm_ascend/libqwen4_batch_fd_schedule.so |
+      grep " qwen4_batch_fd_schedule_launch$" >/dev/null
     # Verify the exactly-three-row projection library before any service restart.
     nm -D --defined-only vllm_ascend/libdense_small_query.so |
       grep " small_query_dense_launch$" >/dev/null
     # Verify the opt-in three-row integer selection tail before any service restart.
     nm -D --defined-only vllm_ascend/libsmall_query_selection_tail.so |
       grep " small_query_selection_tail_launch$" >/dev/null
+    # Independent q1 request tails have a separate frozen DSO.
+    nm -D --defined-only vllm_ascend/libqsa_independent_selection_tail.so |
+      grep " qsa_independent_selection_tail_launch$" >/dev/null
+    # Exact independent topk8 unpermute has a separate persistent-overflow DSO.
+    nm -D --defined-only vllm_ascend/libindependent_unpermute.so |
+      grep " independent_unpermute_launch$" >/dev/null
     # Verify the independent balanced dense library before any service restart.
     nm -D --defined-only vllm_ascend/libsingle_token_balanced_dense_gemv.so |
       grep " single_token_balanced_dense_gemv_launch$" >/dev/null
+    # Verify the reproducible B1 GDN joint input projection before restart.
+    nm -D --defined-only vllm_ascend/libqwen4_gdn_input_pair_21.so |
+      grep " qwen4_gdn_input_pair_21_launch$" >/dev/null
     # Fail before restarting if an old joint library was accidentally retained.
     nm -D --defined-only vllm_ascend/libjoint_expert_gemv.so |
       grep " joint_expert_down_raw_launch$" >/dev/null
@@ -84,6 +96,14 @@ if ! sudo -n docker run --rm --name qwen4-ops-build \
       grep " qwen4_moe_complete_tail_v1_launch$" >/dev/null
     nm -D --defined-only vllm_ascend/libm3_shared_gate_tail.so |
       grep " m3_shared_gate_tail_launch$" >/dev/null
+    nm -D --defined-only vllm_ascend/libqwen4_b8_shared_gate_tail_32.so |
+      grep " b8_shared_gate_tail_32_launch$" >/dev/null
+    nm -D --defined-only vllm_ascend/libbatch_shared_gate_tail_host.so |
+      grep " m3_shared_gate_tail_bind_provider$" >/dev/null
+    nm -D --defined-only vllm_ascend/libbatch_shared_gate_tail_host.so |
+      grep " m3_shared_gate_tail_launch_rows$" >/dev/null
+    nm -D --defined-only vllm_ascend/libbatch_shared_gate_tail_host.so |
+      grep " m3_shared_gate_tail_launch$" >/dev/null
     nm -D --defined-only vllm_ascend/libm3_peer_sum.so |
       grep " m3_peer_sum_launch$" >/dev/null
     nm -D --defined-only vllm_ascend/libsmall_query_embedding.so |
@@ -93,6 +113,14 @@ if ! sudo -n docker run --rm --name qwen4-ops-build \
     nm -D --defined-only vllm_ascend/libsingle_token_rope.so |
       grep " small_query_rope_v3_launch$" >/dev/null
     test -f vllm_ascend/libsmall_query_queue_bridge.so
+    nm -D --defined-only vllm_ascend/libqwen4_indexer_norm_rows.so |
+      grep " qwen4_indexer_norm_rows_launch$" >/dev/null
+    # The opt-in independent B2 owner must be reproducible through this build.
+    nm -D --defined-only vllm_ascend/libqwen4_gdn_independent_batch_chain.so |
+      grep " qwen4_gdn_independent_batch_v1_launch$" >/dev/null
+    # Independent B2/B4/B8 QSA main preparation has its own DSO and symbol.
+    nm -D --defined-only vllm_ascend/libqwen4_independent_batch_main_prepare.so |
+      grep " qwen4_independent_batch_main_prepare_launch$" >/dev/null
     # The packed GDN entry must be installed under its independent new name.
     nm -D --defined-only vllm_ascend/libqwen4_gdn_sigmoid_packed_chain.so |
       grep " qwen4_gdn_sigmoid_chain_v1_launch$" >/dev/null

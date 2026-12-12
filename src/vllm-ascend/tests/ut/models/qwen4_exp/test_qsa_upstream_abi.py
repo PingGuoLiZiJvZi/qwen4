@@ -1071,3 +1071,63 @@ def test_indexer_preprojected_rows_match_live_selection_capacity(live, padded, p
     torch.testing.assert_close(stored_positions, positions if pcp_active else positions[:, :live])
     assert selected_query.data_ptr() == query.data_ptr()
     assert stored_key.data_ptr() == key.data_ptr()
+
+
+@pytest.mark.parametrize("live_reqs", range(1, 65))
+def test_no_mtp_decode_buckets_keep_padding_out_of_qsa_cache(cpu_token_to_req, live_reqs):
+    """Graph-sized QSA queries retain invalid positions and cache slots."""
+    buckets = (2, 4, 8, 16, 24, 32, 48, 64)
+    graph_rows = next(size for size in buckets if size >= live_reqs)
+    spec = MLAAttentionSpec(block_size=128, num_kv_heads=1, head_size=128, dtype=torch.bfloat16, tokens_per_state=4)
+    config = SimpleNamespace(
+        compilation_config=SimpleNamespace(static_forward_context={}),
+        scheduler_config=SimpleNamespace(max_num_seqs=64, max_num_batched_tokens=128),
+        speculative_config=None,
+        parallel_config=SimpleNamespace(decode_context_parallel_size=1),
+    )
+    device = torch.device("cpu")
+    builders = (
+        ("indexer", qsa.QSAIndexerBackend, qsa.QSAIndexerMetadataBuilder(spec, ["indexer"], config, device)),
+        ("main", qsa.AscendQSABackend, qsa.AscendQSAMetadataBuilder(spec, ["main"], config, device)),
+    )
+    groups = [
+        AttentionGroup(
+            backend=backend, layer_names=[name], kv_cache_spec=spec, kv_cache_group_id=0, metadata_builders=[builder]
+        )
+        for name, backend, builder in builders
+    ]
+    starts = torch.arange(graph_rows + 1, dtype=torch.int32)
+    lengths = torch.tensor([4096] * live_reqs + [0] * (graph_rows - live_reqs), dtype=torch.int32)
+    table = torch.arange(1, graph_rows * 32 + 1, dtype=torch.int32).reshape(graph_rows, 32)
+    table[live_reqs:].zero_()
+    slots = torch.full((graph_rows,), -1, dtype=torch.int64)
+    slots[:live_reqs] = torch.arange(live_reqs)
+    with qsa.qsa_metadata_build_scope(full_graph=True):
+        metadata = build_attn_metadata(
+            attn_groups=[groups],
+            num_reqs=graph_rows,
+            num_actual_reqs=live_reqs,
+            num_tokens=graph_rows,
+            num_actual_tokens=live_reqs,
+            query_start_loc_gpu=starts,
+            query_start_loc_cpu=starts,
+            max_query_len=1,
+            seq_lens=lengths,
+            max_seq_len=32768,
+            is_prefilling=torch.zeros(graph_rows, dtype=torch.bool),
+            block_tables=(table,),
+            slot_mappings=(slots,),
+            kv_cache_config=SimpleNamespace(kv_cache_groups=[SimpleNamespace(kv_cache_spec=spec)]),
+            full_graph_mode=True,
+            skip_ring_state_update=False,
+        )
+    indexer = metadata["indexer"]
+    assert indexer.num_actual_tokens == metadata["main"].num_actual_tokens == graph_rows
+    assert indexer.logical_positions.tolist() == [4095] * live_reqs + [-1] * (graph_rows - live_reqs)
+    expected_slots = [32 * (32 * (request + 1)) + 31 for request in range(live_reqs)]
+    assert indexer.slot_mapping[:live_reqs].tolist() == expected_slots
+    assert indexer.slot_mapping[live_reqs:].tolist() == [-1] * (graph_rows - live_reqs)
+    assert indexer.visible_blocks[live_reqs:].tolist() == [0] * (graph_rows - live_reqs)
+    # Scheduling may retain graph-padding work items; cache writes are guarded
+    # by the mapped positions and physical slots checked above.
+    assert indexer.query_start_loc.tolist() == list(range(graph_rows + 1))

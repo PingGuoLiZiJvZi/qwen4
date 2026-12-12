@@ -123,7 +123,8 @@ def _textgr_mix_runtime(
     its kernel choice into the shared dynamic graph used for decode.
     """
     if hidden_states.shape[0] == 1 or (
-        enable_small_query_nz and hidden_states.shape == (3, 8192)
+        enable_small_query_nz and hidden_states.ndim == 2
+        and hidden_states.shape[0] in (2, 3, 4, 8) and hidden_states.shape[1] == 8192
         and hc_count == 4 and lowrank == 256 and up_nz.shape == (256, 8192)
     ):
         normalized = _grouped_gemma_rmsnorm(hidden_states, gamma, eps, hc_count)
@@ -190,7 +191,8 @@ def _textgr_combine_mix_runtime(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Fuse decode residual writeback and norm after symbolic shape dispatch."""
     if hidden_states.shape[0] == 1 or (
-        enable_small_query_nz and hidden_states.shape == (3, 8192)
+        enable_small_query_nz and hidden_states.ndim == 2
+        and hidden_states.shape[0] in (2, 3, 4, 8) and hidden_states.shape[1] == 8192
         and hc_count == 4 and lowrank == 256 and up_nz.shape == (256, 8192)
     ):
         down_w, up_w = (down_nd, up_nd) if _DECODE_HC_ND else (down_nz, up_nz)
@@ -200,7 +202,7 @@ def _textgr_combine_mix_runtime(
             prefetch_weight(down_w, block_output)
             peer_pair = peer_pending.take_pending(block_output)
         else:
-            # The peer reader has no row stride. M3 consumes materialized data.
+            # The peer reader has no row stride. Multi-row HC consumes materialized data.
             peer_pending.materialize_pending(block_output)
         combined, normalized = _hc_combine_final_norm(
             hidden_states, block_output, previous_injection, gamma, eps, hc_count,

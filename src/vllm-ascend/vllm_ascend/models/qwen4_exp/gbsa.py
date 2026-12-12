@@ -102,8 +102,15 @@ def qsa_gbsa_attention(
             and query.shape == (3, 8, 256) and query.dtype == torch.bfloat16
             and block_table.shape[0] == 1 and effective_max_query_len == 3
         )
+        independent_query = (
+            get_ascend_config().enable_independent_qsa_selection_tail
+            and rows in (2, 4, 8) and query.shape == (rows, 8, 256)
+            and query.dtype == torch.bfloat16 and block_table.shape[0] == rows
+            and effective_max_query_len == 1
+            and query_start_loc is not None and query_start_loc.shape == (rows + 1,)
+        )
         if (prepared_metadata is None or query_start_loc is None or num_kv_heads != 1
-                or not (rows == 1 or small_query) or sparse_idx.shape != (1,rows,512)
+                or not (rows == 1 or small_query or independent_query) or sparse_idx.shape != (1,rows,512)
                 or sparse_count.shape != (1,rows) or sparse_idx.dtype != torch.int32
                 or sparse_count.dtype != torch.int32
                 or any(t.device != query.device or not t.is_contiguous() for t in prepared_selection)):

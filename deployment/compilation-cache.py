@@ -12,7 +12,7 @@ for launch_file in ("config.env", "deployment/serve.sh"):
     digest.update(launch_file.encode())
     digest.update((workspace / launch_file).read_bytes())
 digest.update(json.dumps(config, sort_keys=True).encode())
-launch_env = {key: os.environ.get(key) for key in ("MAX_MODEL_LEN", "MAX_NUM_SEQS")}
+launch_env = {key: os.environ.get(key) for key in ("MAX_MODEL_LEN", "MAX_NUM_SEQS", "MTP_TOKENS", "QWEN4_GRAPH_METRICS", "QWEN4_ITERATION_TIMING")}
 digest.update(json.dumps(launch_env, sort_keys=True).encode())
 identity = sys.argv[2]
 digest.update(json.dumps(sys.argv[2:]).encode())

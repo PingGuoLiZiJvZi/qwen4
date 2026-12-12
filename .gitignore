@@ -9,3 +9,5 @@ deployment/traces
 deployment/stability
 deployment/diagnostics
 deployment/research/dflash-trace-20261211/sources
+deployment/batch_decode/__pycache__/*
+deployment/batch_decode/results/*

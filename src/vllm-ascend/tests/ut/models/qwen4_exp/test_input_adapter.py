@@ -42,6 +42,10 @@ def _load_adapter(monkeypatch, *, load_wrapper: bool = False):
         "GBSA_COMPRESS_RATIO": 4,
         "GBSA_PAGE_SIZE": 128,
         "generic_block_sparse_attention_metadata": gbsa_metadata,
+        "single_token_indexer_metadata_supported": lambda layer, metadata: (
+            getattr(layer.indexer, "_ascend_single_token_indexer", False)
+            and getattr(metadata, "pcp_context", None) is None
+        ),
     }
     exec(compile(module, str(source), "exec"), namespace)
     if load_wrapper:

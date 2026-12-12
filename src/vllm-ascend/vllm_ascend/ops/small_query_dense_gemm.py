@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Opt-in BF16 exactly-three-row 2048->6144 projection with the existing sole NZ weight."""
+"""Opt-in BF16 two-to-four-row 2048->6144 projection with the existing sole NZ weight."""
 import ctypes
 from functools import lru_cache
 from pathlib import Path
@@ -19,7 +19,9 @@ def supports_small_query_dense_gemm(source, weight, bias) -> bool:
         and source.device.type == "npu"
         and source.device == weight.device
         and source.dtype == weight.dtype == torch.bfloat16
-        and source.shape == (3, _INPUT_WIDTH)
+        and source.ndim == 2
+        and 2 <= source.shape[0] <= 4
+        and source.shape[1] == _INPUT_WIDTH
         and source.is_contiguous()
         and source.data_ptr() % 32 == 0
         and weight.shape == (_OUTPUT_WIDTH, _INPUT_WIDTH)
@@ -55,10 +57,10 @@ class SmallQueryDenseGemm:
             or not supports_small_query_dense_gemm(source, weight, None)
         ):
             raise ValueError("Unsupported small-query dense GEMM shape/layout/device")
-        output = source.new_empty((3, _OUTPUT_WIDTH))
+        output = source.new_empty((source.shape[0], _OUTPUT_WIDTH))
         code = self.library.small_query_dense_launch(
             torch.npu.current_stream(self.device).npu_stream,
-            source.data_ptr(), weight.data_ptr(), output.data_ptr(), 3,
+            source.data_ptr(), weight.data_ptr(), output.data_ptr(), source.shape[0],
         )
         if code:
             raise RuntimeError(f"Small-query dense GEMM launch failed: {code}")

@@ -1,0 +1,16 @@
+{
+  "objective": "Qwen4 DFlash end-to-end training research and Markdown plan",
+  "document": "Qwen4-DFlash训练全流程方案.md",
+  "local_links_checked": 10,
+  "local_evidence_hashes_checked": 15,
+  "requirements": {
+    "current_collector_and_existing_work": "sections 2,4,8,9; real validation/manifest/loader evidence",
+    "primary_source_research": "section 3; pinned author/DeepSpec/Speculators snapshots, new attention and training tutorial",
+    "full_pipeline": "sections 4-14; data, model, loss, NPU backend, checkpoints, export, runtime, evaluation",
+    "detailed_resource_and_execution_plan": "sections 7,8,10,12,15,16; storage/parameter calculations checked",
+    "uncertainties_and_boundaries": "sections 2,3,12-18; current vs planned and failed optional fetch explicitly marked",
+    "markdown_written_and_discoverable": "document exists, README link, links valid, fences balanced"
+  },
+  "service_training_actions": "none",
+  "result": "plan deliverable verified; model training itself outside this goal"
+}

@@ -33,7 +33,10 @@ exec sudo -n docker run -d \
   -v /home/apo/qwen4/deployment/cache:/root/.cache \
   -e TRITON_CACHE_DIR=/root/.cache/triton \
   -e MAX_MODEL_LEN="${MAX_MODEL_LEN:-32768}" \
-  -e MAX_NUM_SEQS="${MAX_NUM_SEQS:-4}" \
+  -e MAX_NUM_SEQS="${MAX_NUM_SEQS:-64}" \
+  -e MTP_TOKENS="${MTP_TOKENS:-0}" \
+  -e QWEN4_GRAPH_METRICS="${QWEN4_GRAPH_METRICS:-1}" \
+  -e QWEN4_ITERATION_TIMING="${QWEN4_ITERATION_TIMING:-1}" \
   -e HCCL_OP_EXPANSION_MODE="${HCCL_OP_EXPANSION_MODE:-HOST_TS}" \
   -e TASK_QUEUE_ENABLE="${TASK_QUEUE_ENABLE:-1}" \
   -e QWEN4_LI_METADATA_DIAGNOSTIC="${QWEN4_LI_METADATA_DIAGNOSTIC:-0}" \

@@ -1,4 +1,20 @@
-当前正式最佳单次为 **r130：BF16 TP2、MTP K=2、batch1、4096输入＋4096输出，227.212616tps，TTFT961.664ms**（2026-12-11 UTC）。固定冷1热1、冷请求排除，prompt及冷热4096输出ID全同参考；较r125的224.131458tps提高1.375%。六项组件保持开启，target/MTP GBSA缓存与metadata对象隔离的启动故障已修复，服务保留运行。第一/第二草稿接受率100%/90.703%，engine平均接受长度2.907026。250tps尚差1.165910ms/轮；优化按用户要求暂停。详见[r130完整结果](deployment/optimization/r130-mtp-k2-batched-prepare/结果.md)与[启动故障修复](deployment/optimization/r130-mtp-k2-batched-prepare/启动故障与修复.md)。本版未新增profile，最近设备时间组成仍见[r125记录](deployment/optimization/r125-mtp-k2-full-vocab/profile-时间组成.md)。
+2026-12-12：B1 历史请求输出分叉已定位并修复：QSA selector 两组重叠 MTE3 写缺少完成屏障，造成有效 sparse ID 偶发被 -1 覆盖。补丁已部署；生产 4096+4096 请求输出与私有修复版完整 token-ID 哈希一致，服务保留运行。此前性能验收的 B1/B2/B4/B8 时延目标仍未达；依用户要求停止优化，不作全路径“无 bug”签署。详见[根因与验收](deployment/optimization/batch-no-mtp/r137-numerical-causality/b1-full-replay/run-006/B1-root-cause.md)。
+
+本轮目标为 **关闭 MTP、BF16 TP2、并发上限64**，为 **1、2、4、8、16、24、32、48、64** 分别捕获独立 decode 图，并将区间内并发向上 pad 到最小档。完整步目标依次为 **7.14、8.31、10.56、14.68、21.63、27.18、31.64、38.24、42.79 ms**，包含图外准备、forward、LM head、采样及调度/输出间隙。
+
+历史 2026-12-11 bundle-6／R137 测量（该容器已由上述正确性修复替换）：九档27/27组、199条主请求全部4096输入＋4096输出；容器 `92a5c6da056e`、缓存 `source-13988c3323cb31a1` 保持Running/health200。B1/2/4/8/16/24/32/48/64近4K完整步依次为 **7.513/9.791/11.841/15.015/20.564/24.418/27.207/33.050/37.744 ms**，时延未达目标档位为 [1, 2, 4, 8]；有效AI保守下界依次为 1.028353/1.636436/2.479593/3.731660/5.535155/6.650228/7.846433/9.446001/10.993960，AI未达参考档位为 [1, 2]。GDN双rank各30个实际owner、B1每步joint30且旧main/BA0；B2/B4保留自研unpermute40，B8原生40、自研0。配置和42个算子库保持；1..64向上padding及九档图逐rank证据齐全。相对R136全部输出逐token一致：False，首差如实保存。运行验收通过与性能全部达标是独立结论。本轮测量已封存；当时B1/2/4/8时延目标及B1整网数值疑点未解决。数值疑点现已按首页修复记录闭合；性能目标仍未全部达到，当前无继续优化作业。 完整结果见[最后一轮报告](deployment/optimization/r131-no-mtp-batch-graphs/bundle-6-final/full-result.md)。
+
+历史 2026-12-11 bundle-5／R136 已完成九档27/27组：199条主请求均4096输入＋4096输出，并分别采集trace和物理HBM。该次测量容器 `9fba9cd0d6b3`、缓存 `source-c1175a711b310848`，收尾保留服务Running/health200，96份完整快照SHA匹配。B1/2/4/8/16/24/32/48/64近4K完整步为 **7.397/10.451/12.074/15.072/20.733/24.591/27.142/33.126/37.900 ms**；B16–64达标，B1/2/4/8仍未达到；连续有效HBM窗口的AI保守下界B1为1.018036、B2为1.635209，其余档过参考。原B1两卡约0.20GB差异来自不合格采样间隔，不能作为缓存收益；重算使用已有原始数据，不改变完整步时延。QSA整数尾链已在B2/4/8每步命中10次，B8 FD16每步命中1次；GDN21仍为0，保存的动态FX图在首次M=2048编译时排除了联合分支，修复已通过真实NPU局部合同，待集中部署，不能给它记本轮收益。B2本轮10.451ms含长尾和调用间停顿，B1 trace导出未覆盖其主热窗口；不能以另一次profile约9.59ms替代主成绩。完整表、阶段账本和数值边界见[本轮完整结果](deployment/optimization/r131-no-mtp-batch-graphs/bundle-5/full-result.md)。该次仍有目标未达，随后由bundle-6执行最后一轮。
+
+历史 bundle-4／R135 已完成九档27/27组测量：每档4096＋4096及独立trace/HBM，完整请求共199条。该次容器 `14ff856c6551`、缓存 `source-ab9808de06d6569c`，收尾时Running/health200，42个安装文件SHA一致。B1/2/4/8/16/24/32/48/64近4K完整步为 **7.406/9.818/12.237/15.648/20.579/24.903/27.303/32.999/37.494 ms**；B16以上时延达标，B1/2/4/8仍需优化；AI保守下界B1为1.023924，B2以上过参考。六项候选四项真实命中：GDN21和整数尾链当时因准入条件错误未命中，不能将当前版本差值归因于它们。B8 Unpermute整网trace单项有负收益，已如实保留。功能、分解、缺口和数值边界见[本轮完整结果](deployment/optimization/r131-no-mtp-batch-graphs/bundle-4/full-result.md)。该容器已由bundle-5替换，保留结果作历史对照。
+
+2026-12-11 bundle-3 已完成九档27/27组验收（每档4096＋4096及独立trace/HBM），该次容器 `d3ba0c0670da`、缓存 `source-139d56548b13b8eb` 已由bundle-4集中部署替换；以下为其保留实绩。B1/2/4/8/16/24/32/48/64近4K完整步为 **7.456/10.218/12.496/16.058/20.907/24.506/27.241/33.182/38.033 ms**；B16以上时延达标，B1/2/4/8仍待优化。有效AI保守下界B1为1.024534，B2以上均过参考。B2两卡起点偏斜已由约1ms降至几微秒，剩余主图约9.276ms仍需压缩。五项统一改动、每卡分解、实际1–64向上padding和数值边界见[本轮完整结果](deployment/optimization/r131-no-mtp-batch-graphs/bundle-3/full-result.md)。实机原生CANN已持续达到1.308TB/s物理HBM；SDK800GB/s不能作硬上限。
+
+2026-12-11 九档版本 bundle-2 已完成全部27组验收：每档4096输入＋4096输出，并另采trace与物理HBM。该次测量容器 `ba984834b803`、源码缓存 `source-c0f0c3ebc6f814dd`，MTP关闭，九档独立图均已捕获，原生运行日志覆盖实际并发1–64且向上padding均正确。近4K完整步，B1/2/4/8/16/24/32/48/64分别为 **7.370/12.969/12.621/16.322/20.556/24.385/27.390/33.013/37.858 ms**；B16及以上达到时长目标，B1/2/4/8仍未达到。B1为135.686tps，实际命中独立图1；每卡HBM约3.83GB/token，有效AI保守下界1.027，仍低于1.05；B2以上AI均过参考值。B2较上版11.340ms退步，已保留并继续排查图外准备与rank偏斜。完整表、测量边界与未解决事项见[bundle-2完整结果](deployment/optimization/r131-no-mtp-batch-graphs/bundle-2/full-result.md)。
+
+新增B1保留原单行算子；实际长度≤32768使用安全短域，超出时在dispatch前走完整1M generic/eager路径，B2以上保持原1M图。32769-token边界请求完成后已恢复图1短请求。跨版本及同版本不同阶段的输出ID存在差异，整网逐token一致性尚未验收。该版本已为bundle-3统一部署停止；其完整结果保留作本批对照。上一版B1 pad到B2的12.021ms只作历史过渡值，不是当前独立B1成绩。
+
+历史正式最佳 r130 是 MTP K=2、batch1、4096＋4096 的227.212616tps；它的输出严格由同一32-token片段重复128次组成，不能用作真实聊天或本轮无MTP批处理的性能预期。历史结果见[r130记录](deployment/optimization/r130-mtp-k2-batched-prepare/结果.md)。
 
 # Qwen4 部署、测试与性能分析
 
@@ -6,10 +22,10 @@
 
 接口：`http://127.0.0.1:8000/v1`。容器名：`qwen4-bf16-tp2`。
 
-2026-12-11 稳定性修复：修复了自研 n-gram 历史准备内核在 expandable segments 下对空历史/padding形成基址前地址的问题；设备真实首错为 `_prepare_ngram_context_kernel`，异步队列随后才在PLE conv报错。36项NPU回归、21220-token Anthropic请求、8并发、Claude Code/Codex实际读改跑工作流及4096＋4096已通过。当前保留1M上下文上限、并发上限8、BF16 TP2和MTP K=2；热测221.317tps。服务保留运行，详见[修复与验收记录](deployment/stability/20261211/调查记录.md)。
+2026-12-11 稳定性修复：修复了自研 n-gram 历史准备内核在 expandable segments 下对空历史/padding形成基址前地址的问题；设备真实首错为 `_prepare_ngram_context_kernel`，异步队列随后才在PLE conv报错。36项NPU回归、21220-token Anthropic请求、8并发、Claude Code/Codex实际读改跑工作流及4096＋4096已通过。当时验收配置为1M上下文上限、并发上限8、BF16 TP2和MTP K=2，固定负载热测221.317tps；这是本轮改为无MTP批处理之前的历史结果，详见[修复与验收记录](deployment/stability/20261211/调查记录.md)。
 
 
-完整方案与证据汇总见 [吞吐优化方案与Profile报告](吞吐优化方案与Profile报告.md)：保留实现、两卡decode时间组成、有效计算强度/HBM/流水计数、失败方案和复现入口。报告主体为r31历史快照，后续记录单独链接；最新正式结果为页首r130，本组结束后性能目标paused。
+完整方案与证据汇总见 [吞吐优化方案与Profile报告](吞吐优化方案与Profile报告.md)：保留实现、两卡decode时间组成、有效计算强度/HBM/流水计数、失败方案和复现入口。报告主体为r31历史快照，后续记录单独链接；r130为历史单请求MTP结果，本轮目标是下述无MTP多batch完整decode步时长。
 
 历史 r113 正式结果为 **r113：BF16 TP2、MTP K=2、batch1、4096输入＋4096输出，204.926tps，TTFT971.2ms**，固定冷1热1、冷请求排除，较r108提高4.312%；prompt及冷热4096输出ID全同r01。K2共1408轮，平均推进2.90838token/轮，两个草稿位置累计接受率100.000%、90.838%。目标250tps尚未达到。合入M3 selection尾/prepare、provider-owned原生GBSA、原GMM sparse2描述及shared expert gate尾融合；各项整网收益未单独分离。详见[r113合批记录](deployment/optimization/r113-mtp-k2-native-fusions-batch/说明.md)及[正式结果](deployment/optimization/r113-mtp-k2-native-fusions-batch/result-summary.json)。
 
@@ -27,6 +43,16 @@
 
 
 历史 r99 MemoryAccess K2窗口：原GMM已复用专家权重，复合域投影强度约1.531FLOPs/GM B，已可见GM读写约6.87GB/轮；目标任务L2命中率无有效数据，不能称物理HBM计数。详见[r103硬件账本](deployment/optimization/r103-m3-hc-moe-structure/模型与结论.md)。r52/r59的0.983396FLOPs/GM B仅为更早单token历史，见[r59](deployment/optimization/r59-current-intensity/当前强度与选择.md)。
+
+## B8 FD16 候选（默认关闭）
+
+`additional_config.enable_b8_gbsa_fd16` 默认 `false`。该候选只适用关闭 MTP 的 BF16、TP2、PCP/DCP/DP/PP=1、普通 physical B8 q1 准备图，复用原 CANN GBSA consumer；B1/B2/B4、M3、prefill 及不支持的配置保留原路径。它替换共享 metadata signature 原有的一次持久 copy，十层不重复生产调度。
+
+保留 1M 上下文和 8195 列原页表，主机不把实际长度限制为 4K。每次图重放在设备核验原签名、counts=512、2048≤实际长度≤1048576、cu_q=[0..8] 和原 FD-off 调度；短请求、padding、不匹配签名均逐字复制原 metadata。持久 KV 布局、原 producer 的身份和所有权不变；临时 FD workspace 继续使用原来的 partial O/LSE dtype、stride 和容量24，启用时写16个 partial 并由原 combine 归约。
+
+该候选改变 FD softmax 归约次序，不承诺 bitwise 一致。隔离的原 producer→准备→10层完整链五组配对平均节省0.211895ms，BF16输出最大绝对误差0.000244141、最大归一化RMSE0.002209；R136统一测量中B8完整步15.071680ms，较R135减少0.576676ms；双rank每步重写器1次、原consumer10次。GBSA任务和分别减少约0.269/0.260ms，另有整数尾链等同期变化，不能将完整步差值全部归因于FD16；整网逐token一致性没有验收。B2/B4隔离实验不安装。详细证据及候选补丁见 [B8 FD16 集成包](deployment/optimization/batch-no-mtp/gbsa-independent-batch-model/fixed-20-20-16/integration/README.md)。
+
+合入源码后，`./qwen4.sh rebuild --jobs 2` 会通过现有构建流程安装 `libqwen4_batch_fd_schedule.so` 并核验稳定 C 符号；该入口会停止服务；bundle-5已统一安装该候选，后续单独重编译并非当前服务运行所必需。开发模式可在 `config.env` 的开发模式 `ADDITIONAL_CONFIG` 中加入 `"enable_b8_gbsa_fd16":true`，使用新的源码/DSO缓存身份；默认配置不会启用。
 
 ## 命令入口
 
@@ -46,6 +72,8 @@
 ./qwen4.sh chat            # 终端多轮对话，每轮显示TTFT/TPS，不保存记录
 ./qwen4.sh test            # 固定 1 遍冷启动预热 + 1 遍热请求，仅统计热请求
 ./qwen4.sh test 3          # 固定 1 遍冷启动预热 + 3 遍串行热请求
+./qwen4.sh batch           # 无MTP，9档并发的4096输入＋4096输出批处理测试
+./qwen4.sh batch --plan    # 只查看批处理测试计划，不发送请求
 ./qwen4.sh profile start   # 为后续请求启用采集，按配置跳过/限制 step 数
 ./qwen4.sh profile stop    # 停止采集并导出时间线
 ./qwen4.sh profile decode  # 自动短预热、基准测量、稳定 decode 采集及解析
@@ -59,6 +87,8 @@
 
 ## DFlash 训练 trace
 
+完整训练与部署规划见 [Qwen4-DFlash训练全流程方案](Qwen4-DFlash训练全流程方案.md)：当前采集器验收、HC 适配、数据与容量预算、Ascend 训练、导出部署及分阶段验收。文中明确区分已有能力与拟开发项。
+
 采集器已添加独立入口 `./qwen4.sh trace collect/replay/verify`，默认关闭，正常聊天不落盘。它生成真实 teacher 回答后按精确 token 回放，导出指定层物化后的 HC、最终 head 输入、mask、位置及版本指纹；采用独立卡和容器，不重启在线服务。用法、字段契约、存储预算和训练读取示例见 [采集器说明](deployment/dflash_trace/README.md)。 已通过46项CPU回归及真实双卡采集验收（2条、398 tokens、4个chunk），包含HC边界、head回读和跨chunk监督检查；在线服务未重启。详见 [采集验收记录](deployment/dflash_trace/validation/README.md)。
 
 ```bash
@@ -71,7 +101,8 @@
 | 内容 | 文件 |
 |---|---|
 | 上下文、并发、profiler 配置 | `config.env` |
-| 模型启动参数、MTP K=2 与 BF16/TP/Engram 设置 | `deployment/serve.sh` |
+| MTP开关、图档位、上下文和并发上限 | `config.env` |
+| 模型启动参数与 BF16/TP/Engram 设置 | `deployment/serve.sh` |
 | 容器、设备、端口和目录挂载 | `deployment/start.sh` |
 | 性能测试实际输入/输出长度 | `deployment/benchmark.py` 顶部 `INPUT_TOKENS`、`OUTPUT_TOKENS` |
 | vLLM 模型和调度实现 | `src/vllm/` |
@@ -90,7 +121,7 @@
 - `src/vllm-ascend/csrc/direct_expert_gemv/`：单token原生Cube专家GEMV；`enable_cube_moe`默认关闭，当前dev开启，沿用`./qwen4.sh rebuild`编译。Python入口为`vllm_ascend/ops/direct_expert_gemv.py`。
 - `src/vllm-ascend/vllm_ascend/ops/linear.py`：dense权重加载布局；`bf16_dense_nz_shapes`默认空，当前dev选择`[[2048,2048],[256,2048],[2048,640],[2048,6144]]`（输入宽度、输出宽度）。不改变三维MoE布局；修改配置后重新创建dev容器。
 - `src/vllm-ascend/csrc/single_token_balanced_dense_gemv/`：BF16 单行 2048→6144 的20核 K96原生投影；typed `enable_single_token_balanced_dense_gemv` 默认关闭，复用加载期唯一NZ权重。其他形状和prefill仍走现有路径；`./rebuild.sh --jobs 4` 构建并校验独立库符号，按该入口原语义操作服务。
-- `src/vllm-ascend/csrc/small_query_dense_gemm/`：仅已验证 BF16 M=3、2048→6144 的原生投影；typed `enable_small_query_dense_gemm` 默认关闭，复用加载期唯一NZ，无额外权重副本。M1/2/4及其他形状/布局沿原分发；独立库 `libdense_small_query.so`，`./rebuild.sh --jobs 4` 构建并校验导出。
+- `src/vllm-ascend/csrc/small_query_dense_gemm/`：已验证 BF16 M=2/3/4、2048→6144 的原生投影；typed `enable_small_query_dense_gemm` 默认关闭，复用加载期唯一NZ，无额外权重副本。M1与其他行数/形状/布局沿原分发；独立库 `libdense_small_query.so`，`./rebuild.sh --jobs 4` 构建并校验导出。
 - `src/vllm-ascend/vllm_ascend/worker/v2/`：Ascend 模型执行。
 
 ## test：测试次数和统计口径
@@ -109,11 +140,32 @@
 - **decode 吞吐**：`sum(输出 token 数 - 1) / sum(末 token 到达时间 - 首 token 到达时间)`，单位 tokens/s。
 - JSON 同时保存逐遍吞吐的算术平均，以便比较。
 
-MTP固定配置位于`deployment/serve.sh`：`--speculative-config '{"method":"mtp","num_speculative_tokens":2}'`。K2提出2个草稿，一轮最多接受2个并加1个主模型bonus/纠正token；实际推进量由接受结果决定。启动同时启用原生`--per-request-spec-decode-metrics detailed`，最后一个usage chunk中的`metrics.speculative_decoding`写入每遍结果的`response_metrics`，终端显示热请求平均接受长度和draft接受率。SSE一次可携带多个token，不能把事件数当接受轮数。
+MTP由`config.env`中的`MTP_TOKENS`控制，默认`0`：启动时省略`--speculative-config`，每请求每步生成1个主模型token。设为`2`可在下一次创建服务时恢复K2，并启用详细speculative指标；启动脚本会继承该值，编译缓存也包含该值的指纹。K2时一轮最多推进3 tokens，SSE事件数不能当接受轮数；本轮批处理验收要求MTP保持关闭。
 
-`config.env`仅配置decode请求网格`[1]`，不混用deprecated的`cudagraph_capture_sizes`。K2的target与draft首步通常为M3，后续还有一个M1 draft；本次最终解析token网格为`[1,2,3,4]`，原生manager据请求网格选择M3 target/draft0与单个M1尾步。`enable_small_query_metadata_graph`默认关闭、本任务dev开启，只复用固定单request的LI/GBSA准备图，设备长度、位置、页表和回滚值仍随请求变化。`enable_small_query_embedding_graph`同样默认关闭、本任务dev开启，将固定三位置target文本embedding及TP SUM作为准备图重放，每轮动态token IDs经独立staging写入；draft embedding保持原模型图内路径。`enable_speculative_metadata_graph`默认关闭、本批dev开启，当前只接纳固定K2 target M3；每轮staging当前request mapping，原accepted/state/page/slot更新留在完整准备图内。`enable_small_query_dense_gemm`默认关闭、本批dev开启，仅替换已经局部实测通过的M3投影。旧单tokenRoPE marker分析不适用于MTP周期。
+`config.env`配置decode请求网格`[1,2,4,8,16,24,32,48,64]`和最大64个decode tokens，不混用deprecated的`cudagraph_capture_sizes`。关闭MTP时每请求1个query token；例如并发3→图4、并发17→图24、并发49→图64，padding行不得写入有效请求的KV／GDN状态。LM head与采样目前位于forward图外，完整decode步计时必须包含它们。本轮无MTP配置复用现有开关：`enable_embedding_graph`启动时捕获八档embedding准备子图；`enable_small_query_metadata_graph`同时捕获八档QSA原生元数据和RoPE行查表子图，运行期只重放，设备长度、位置、页表和padding仍逐步更新。子图不包括MRoPE轴生成、QSA lengths builder、PLE或GDN准备；这些成本仍计入完整步。每档用固定输出storage，新增模型存储变化时应重新加载。`enable_small_query_hc_nz`在batch2/3/4/8使用已验证NZ分解，batch16及以上保留原生融合。`enable_small_query_sparse_expert_groups`覆盖batch2/3/4；`enable_small_query_shared_gate_tail`覆盖batch2/3/4/8，复用原AscendC device binary与新增稳定C host接口。上述扩展已经集中合入，九档完整测试已完成；剩余小batch性能差距见顶部结果。以下K2单request路径属于历史MTP实现：`enable_small_query_embedding_graph`同样默认关闭、本任务dev开启，将固定三位置target文本embedding及TP SUM作为准备图重放，每轮动态token IDs经独立staging写入；draft embedding保持原模型图内路径。`enable_speculative_metadata_graph`默认关闭、本批dev开启，当前只接纳固定K2 target M3；每轮staging当前request mapping，原accepted/state/page/slot更新留在完整准备图内。`enable_small_query_dense_gemm`默认关闭、本任务dev开启，当前覆盖已局部实测通过的M2/3/4投影。旧单tokenRoPE marker分析不适用于MTP周期。
 
 结果保存到 `deployment/benchmarks/*.json`。`cold_run` 保存预热请求，`runs` 保存热请求，`summary` 汇总热请求；包含逐 chunk 到达时间和实际 token 数。按 Ctrl+C 会中断测试，保存未完成状态，不会停止模型服务。
+
+## batch：无MTP多并发测试
+
+服务按当前`config.env`就绪后，运行`./qwen4.sh batch`，默认依次测试1、2、4、8、16、24、32、48、64并发，每请求4096输入和4096输出。每个请求使用不同的确定性非重复输入与独立cache salt；记录逐请求TTFT/TPS、所有请求共同decode的窗口及实际上下文范围。仅约4K窗口用于对照本轮目标，全长平均跨越4K—8K，单独报告。
+
+```bash
+./qwen4.sh batch --plan
+./qwen4.sh batch --batch-sizes 1,2,4,8,16,24,32,48,64 --runs 1
+./qwen4.sh batch --batch-sizes 3,5,9,17,25,33,49,63 --runs 1
+# 九档完整基线；每档另做独立的512输出trace与物理HBM采集
+./qwen4.sh batch --runs 1 --profile --profile-output-tokens 512 --hardware-hbm \
+  --output-dir deployment/batch_decode/results/new-nine-grid
+```
+
+默认本机入口可以直接运行：若`/server_info`返回404，脚本只读核验当前`qwen4-bf16-tp2`的容器ID、StartedAt、PID、运行状态及API端口映射，再从该次启动的真实EngineCore配置、启动参数、各TP rank图捕获完成日志和`/v1/models`生成本轮`service-config-evidence.json`。容器在核验期间变化、端口不对应或证据不全时会拒绝测试。不会使用`config.env`推断线上配置；容器重建后自动生成新证据。容器名称不同时可用`--service-container`指定。远程URL不自动套用本机配置，须提供真实`/server_info`或带精确`base_url`的`--service-config-evidence`；显式文件也必须通过当前容器身份校验。
+
+上述含采集的入口逐档串行运行，共9个4096+4096基线、9个512输出trace请求组和9个512输出HBM请求组。`client-results.json`持续保存逐请求结果，`*-hbm/`保存原始HBM采集与匹配token/step窗口；trace位于现有`deployment/profiles/trace/`中，按case key对应。含采集的吞吐不并入完整基线。
+
+脚本连接现有服务，校验MTP已关闭、并发容量和图档位；不创建或重启容器。配置里的预期pad映射不代表实际命中图，验收还需配对`--cudagraph-metrics`日志。`QWEN4_GRAPH_METRICS`与`QWEN4_ITERATION_TIMING`在`config.env`中控制图命中统计和完整worker步计时；后者打开逐步聚合计数。首轮基线因上游CUDA-only gate未启用NPU事件，完整步采用公共decode窗口的客户端步进，并以独立trace分解；该gate已在本轮集中修复，后续worker非阻塞事件覆盖execute_model到sample_tokens，客户端完整步仍另外包含调度/输出间隙。逐步日志不记录对话内容。
+
+`deployment/batch_decode/analyze.py`可离线读取client结果、服务日志和已有profile，分别报告完整步与forward图；物理HBM字节、可见GM字节、数学工作估算分开，不把padding执行FLOPs算成有效模型工作。完整使用方式与结果见[r131记录](deployment/optimization/r131-no-mtp-batch-graphs/README.md)。
 
 ## chat：终端对话
 
@@ -185,7 +237,7 @@ PROFILER_CONFIG='{"profiler":"torch","torch_profiler_dir":"/deployment/profiles/
 
 本次 decode 分析见 [性能分析报告](deployment/profiles/分析报告.md)。已经解析的数据可通过 `python3 deployment/analyze_decode_profile.py` 重新汇总；该命令不发送推理请求。
 
-当前优化目标为 **MTP K=2、4096-in/4096-out、batch=1、decode 250 tokens/s**：设备计算预算按最终输出token归一化为5ms/token，传输、同步等其他开销目标全部隐藏，target/draft每轮成本单列；不能除以固定4替代实际接受数。TTFT只记录观测值。最近`FULL_DECODE_ONLY`图配置的实际覆盖范围见r102时间线；下文r01起各轮200tps等描述均为当时历史目标/结果。
+历史r130优化目标为 **MTP K=2、4096-in/4096-out、batch=1、decode 250 tokens/s**（已由本轮无MTP批处理目标替代）：设备计算预算按最终输出token归一化为5ms/token，传输、同步等其他开销目标全部隐藏，target/draft每轮成本单列；不能除以固定4替代实际接受数。TTFT只记录观测值。最近`FULL_DECODE_ONLY`图配置的实际覆盖范围见r102时间线；下文r01起各轮200tps等描述均为当时历史目标/结果。
 
 首轮图执行优化已通过真实权重生成及 128-token greedy 与 eager 精确比对。4096/4096、batch=1、固定冷1热1的热请求实测 decode **51.446 tokens/s**，TTFT **866.28 ms**；结果见 `deployment/benchmarks/20261209T105827.163829Z.json`。目标 200 tokens/s / 88 ms 尚未达到，进度与后续热点见 `deployment/optimization/STATUS.md`。
 

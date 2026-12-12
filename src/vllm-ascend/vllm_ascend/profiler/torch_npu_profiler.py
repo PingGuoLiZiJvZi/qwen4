@@ -33,7 +33,10 @@ class TorchNPUProfilerWrapper(WorkerProfiler):
         super().__init__(profiler_config)
         self._profiler_config = profiler_config
         self._trace_name = trace_name
-        self.profiler: Any = self._create_profiler(profiler_config, trace_name)
+        # torch_npu.profile.__del__ calls global stop even if never started.
+        # Do not allocate an instance that set_profiler_kwargs immediately drops.
+        self.profiler: Any = None
+        self._profiler_kwargs: dict | None = None
 
     def set_output_name(self, worker_name: str) -> None:
         self._trace_name = worker_name
@@ -44,24 +47,19 @@ class TorchNPUProfilerWrapper(WorkerProfiler):
         with self._lifecycle_lock:
             if self._active:
                 raise RuntimeError("Cannot configure an active NPU profiler session.")
-            self.profiler = self._create_profiler(self._profiler_config, self._trace_name, profiler_kwargs)
+            options = self._validate_profiler_kwargs(profiler_kwargs)
+            if self.profiler is not None:
+                # Retain the old object if stopping fails: dropping a live
+                # instance can stop a later session during cyclic collection.
+                if not self.profiler.stopped:
+                    self.profiler.stop()
+                if not self.profiler.stopped:
+                    raise RuntimeError("Previous NPU profiler did not stop.")
+                self.profiler = None
+            self._profiler_kwargs = options
 
     @staticmethod
-    def _create_profiler(
-        profiler_config: ProfilerConfig, trace_name: str, profiler_kwargs: dict | None = None
-    ) -> Any:
-        if profiler_config.profiler != "torch":
-            raise RuntimeError(f"Unrecognized profiler: {profiler_config.profiler}")
-        if not profiler_config.torch_profiler_dir:
-            raise RuntimeError("torch_profiler_dir cannot be empty.")
-        msmonitor_use_daemon = False
-        with suppress(RuntimeError):
-            msmonitor_use_daemon = get_ascend_config().msmonitor_use_daemon
-        if msmonitor_use_daemon:
-            raise RuntimeError(
-                "additional_config.msmonitor_use_daemon and torch profiler cannot be enabled at the same time."
-            )
-
+    def _validate_profiler_kwargs(profiler_kwargs: dict | None) -> dict:
         options = profiler_kwargs or {}
         unknown = options.keys() - {"aic_metrics", "l2_cache", "activities"}
         if unknown:
@@ -91,6 +89,29 @@ class TorchNPUProfilerWrapper(WorkerProfiler):
         ):
             raise ValueError("activities must be a nonempty list containing CPU and/or NPU.")
 
+        return {**options, "activities": list(activity_names)}
+
+    @staticmethod
+    def _create_profiler(
+        profiler_config: ProfilerConfig, trace_name: str, profiler_kwargs: dict | None = None
+    ) -> Any:
+        if profiler_config.profiler != "torch":
+            raise RuntimeError(f"Unrecognized profiler: {profiler_config.profiler}")
+        if not profiler_config.torch_profiler_dir:
+            raise RuntimeError("torch_profiler_dir cannot be empty.")
+        msmonitor_use_daemon = False
+        with suppress(RuntimeError):
+            msmonitor_use_daemon = get_ascend_config().msmonitor_use_daemon
+        if msmonitor_use_daemon:
+            raise RuntimeError(
+                "additional_config.msmonitor_use_daemon and torch profiler cannot be enabled at the same time."
+            )
+
+        options = TorchNPUProfilerWrapper._validate_profiler_kwargs(profiler_kwargs)
+        metric_name = options.get("aic_metrics", "PipeUtilization")
+        l2_cache = options.get("l2_cache", False)
+        activity_names = options["activities"]
+
         experimental_config = torch_npu.profiler._ExperimentalConfig(
             export_type=torch_npu.profiler.ExportType.Text,
             profiler_level=torch_npu.profiler.ProfilerLevel.Level1,
@@ -118,10 +139,15 @@ class TorchNPUProfilerWrapper(WorkerProfiler):
         )
 
     def _start(self) -> None:
+        if self.profiler is None or self.profiler.stopped:
+            self.profiler = self._create_profiler(
+                self._profiler_config, self._trace_name, self._profiler_kwargs
+            )
         self.profiler.start()
 
     def _stop(self) -> None:
-        self.profiler.stop()
+        if self.profiler is not None:
+            self.profiler.stop()
 
     def _profiler_step(self) -> bool:
         return True

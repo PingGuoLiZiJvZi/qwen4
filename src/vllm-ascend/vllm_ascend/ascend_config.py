@@ -678,6 +678,10 @@ class AscendConfig:
     enable_small_query_hc_nz: bool = False
     # Reuse native sparse expert/count descriptors for measured M3 routed GMM.
     enable_small_query_sparse_expert_groups: bool = False
+    # Independent BF16 B2/B4/B8 topk8, exact native ordered unpermute in one launch.
+    enable_independent_moe_unpermute: bool = False
+    # Native expected-token tiling hint for measured BF16 NZ B8 GMM.
+    enable_small_query_gmm_expected_tokens: bool = False
     # Vector GEMV for measured BF16 single-token MoE down projections.
     enable_small_batch_gmm: bool = False
     # Direct local expert access, avoiding single-token routing/permutation.
@@ -700,6 +704,8 @@ class AscendConfig:
     enable_single_token_rope_prepare: bool = False
     # Fixed BF16 live one-token GDN conv/recurrent/norm; retain other paths.
     enable_native_single_token_gdn_full_chain: bool = False
+    # Independent B2 q1 packed GDN; M1 retains its existing implementation.
+    enable_small_query_native_gdn_full_chain: bool = False
     # Exact ordinary one-token PLE context and INT64 hash preparation on B4.
     enable_single_token_ngram_prepare: bool = False
     # Additional NZ preparation for measured BF16 (input, output) dense shapes.
@@ -715,21 +721,32 @@ class AscendConfig:
     enable_shared_expert_gate_fusion: bool = False
     # Native M3 BF16 shared gate projection/sigmoid/multiply/routed-add tail.
     enable_small_query_shared_gate_tail: bool = False
+    # Fixed B8 tail:32 independent AIV tasks, same BF16 dot/sigmoid/tail boundaries.
+    enable_b8_shared_gate_tail_32tasks: bool = False
     enable_small_query_fused_embedding: bool = False
     # Reuse each paged BF16 key across four QSA decode indexer heads.
     enable_single_token_indexer: bool = False
     # AOT BF16 QSA pack, scoring and exact norm+MRoPE on measured decode shapes.
     enable_native_qsa: bool = False
+    # Independent-request B2/B4/B8 indexer norm; M1 and other domains retain their path.
+    enable_small_query_native_indexer_norm: bool = False
     # Fuse exact three-row BF16 indexer norm/rotation and packed cache preparation.
     enable_small_query_indexer_prepare: bool = False
     # Main Q/K preparation; independent from indexer QSA and GBSA.
     enable_native_qsa_main: bool = False
+    # Independent no-MTP B2/B4/B8 main Q/K preparation; M1 retains its entry.
+    enable_small_query_native_qsa_main: bool = False
     # Fixed BF16 M1 native score selection/pack/request-layout GBSA rows.
     enable_native_qsa_selection: bool = False
     # Fuse integer pack/GBSA rows for eligible BF16 three-row selections.
     enable_small_query_selection_tail: bool = False
+    # Independent q1 B2/B4/B8 pack+GBSA rows; no MTP/parallel context.
+    enable_independent_qsa_selection_tail: bool = False
     # Fixed-shape BF16 GBSA with dynamic provider metadata and batched FD combine.
     enable_native_gbsa: bool = False
+    # Ordinary BF16 TP2 physical B8 q1: original metadata -> validated FD16 copy.
+    # Original GBSA consumer and the default schedule path remain unchanged.
+    enable_b8_gbsa_fd16: bool = False
     # Original-provider-owned schedules only; no template bank or LI changes.
     enable_provider_owned_gbsa_schedule: bool = False
     # Exact three-row BF16 native GBSA, only for retained original-provider metadata.
@@ -738,6 +755,8 @@ class AscendConfig:
     enable_single_token_dense_gemv: bool = False
     # Balanced 20-Cube, K96 BF16 single-row 2048->6144; existing NZ weight only.
     enable_single_token_balanced_dense_gemv: bool = False
+    # B1-only GDN input pair; reuse original BF16 NZ main and ND BA owners.
+    enable_single_token_joint_gdn_input_projection: bool = False
     # Measured BF16 exactly-three-row K2048/N6144 projection on Ascend910B4.
     enable_small_query_dense_gemm: bool = False
     # Capture complete ordinary single-request decode metadata preparation.

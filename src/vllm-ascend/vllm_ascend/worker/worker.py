@@ -21,7 +21,7 @@ import copy
 import gc
 import logging
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import replace
 from datetime import timedelta
@@ -135,6 +135,15 @@ from vllm_ascend.utils import (
 )
 from vllm_ascend.worker.sentinel.npu_worker_sentinel import WorkerSentinel, fault_barrier_wrapper
 
+try:
+    from vllm.v1.worker.iteration_timing import finish_iteration_timing, start_iteration_timing
+except ImportError:
+    # Older supported vLLM versions do not expose iteration timing.
+    def start_iteration_timing(method: Callable) -> Callable:
+        return method
+
+    finish_iteration_timing = start_iteration_timing
+
 if TYPE_CHECKING:
     from vllm.model_executor.model_loader.tensorizer import TensorizerConfig
 
@@ -193,6 +202,9 @@ def allow_v2_model_runner_without_triton() -> Iterator[None]:
 
 
 class NPUWorker(GPUWorker):
+    # GPUWorker replaces this when timing is enabled; older workers omit it.
+    iteration_timer = None
+
     def __init__(
         self,
         vllm_config: VllmConfig,
@@ -990,6 +1002,7 @@ class NPUWorker(GPUWorker):
             self.torch_allocated / GiB_bytes,
         )
 
+    @start_iteration_timing
     @fault_barrier_wrapper
     def execute_model(
         self,
@@ -1048,6 +1061,7 @@ class NPUWorker(GPUWorker):
         return None
 
     @torch.inference_mode()
+    @finish_iteration_timing
     @fault_barrier_wrapper
     def sample_tokens(self, grammar_output: "GrammarOutput") -> ModelRunnerOutput | AsyncModelRunnerOutput:
         output = self.model_runner.sample_tokens(grammar_output)

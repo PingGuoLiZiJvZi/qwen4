@@ -375,7 +375,14 @@ class TokenDispatcherWithAllGather(MoETokenDispatcher[MoEAllGatherCombineMetadat
             num_experts_local.item() if torch.is_tensor(num_experts_local) else int(num_experts_local)
         )
         self._small_query_sparse_groups_enabled = False
+        self._independent_unpermute_enabled = False
         config = get_ascend_config()
+        if (config.enable_independent_moe_unpermute and self.top_k == 8
+                and self.num_experts_local == 256):
+            from vllm_ascend.ops.independent_moe_unpermute import initialize_independent_moe_unpermute
+
+            self._independent_unpermute_enabled = initialize_independent_moe_unpermute(
+                torch.device("npu", torch.npu.current_device()), get_current_vllm_config())
         if config.enable_small_query_sparse_expert_groups:
             vllm_config = get_current_vllm_config()
             parallel = vllm_config.parallel_config
@@ -465,11 +472,13 @@ class TokenDispatcherWithAllGather(MoETokenDispatcher[MoEAllGatherCombineMetadat
             self._small_query_sparse_groups_enabled
             and hidden_states.device.type == "npu"
             and hidden_states.dtype == torch.bfloat16
-            and hidden_states.shape == (3, 2048)
+            and hidden_states.ndim == 2
+            and hidden_states.shape[0] in (2, 3, 4)
+            and hidden_states.shape[1] == 2048
             and hidden_states.is_contiguous()
-            and topk_ids.shape == (3, 8)
+            and topk_ids.shape == (hidden_states.shape[0], 8)
             and topk_ids.dtype == torch.int32
-            and topk_weights.shape == (3, 8)
+            and topk_weights.shape == (hidden_states.shape[0], 8)
             and self.top_k == 8
             and global_num_experts == self.num_experts_local == 256
             and expert_map is None
@@ -509,11 +518,22 @@ class TokenDispatcherWithAllGather(MoETokenDispatcher[MoEAllGatherCombineMetadat
         )
 
     def token_combine(self, hidden_states, combine_metadata, bias=None):
-        final_hidden_states = DeviceOperator.npu_moe_token_unpermute(
-            permuted_tokens=hidden_states,
-            sorted_indices=combine_metadata.expanded_row_idx,
-            probs=combine_metadata.topk_weights.to(hidden_states.dtype),
-        )
+        weights = combine_metadata.topk_weights
+        if (self._independent_unpermute_enabled
+                and hidden_states.dtype == torch.bfloat16
+                and weights.dtype == torch.float32 and weights.ndim == 2
+                # B8 regressed in both-rank whole-model profiles; keep B2/B4 gains.
+                and weights.shape[0] in (2, 4) and weights.shape[1] == 8):
+            from vllm_ascend.ops.independent_moe_unpermute import independent_moe_unpermute
+
+            final_hidden_states = independent_moe_unpermute(
+                hidden_states, combine_metadata.expanded_row_idx, weights)
+        else:
+            final_hidden_states = DeviceOperator.npu_moe_token_unpermute(
+                permuted_tokens=hidden_states,
+                sorted_indices=combine_metadata.expanded_row_idx,
+                probs=weights.to(hidden_states.dtype),
+            )
         if len(combine_metadata.restore_shape) == 3:
             final_hidden_states = final_hidden_states.view(combine_metadata.restore_shape)
 

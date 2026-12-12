@@ -13,6 +13,10 @@ target_include_directories(m3_shared_gate_tail PRIVATE ${ASCEND_CANN_PACKAGE_PAT
 target_link_directories(m3_shared_gate_tail PRIVATE ${ASCEND_CANN_PACKAGE_PATH}/lib64)
 target_compile_definitions(m3_shared_gate_tail PRIVATE _GLIBCXX_USE_CXX11_ABI=0)
 target_link_libraries(m3_shared_gate_tail PRIVATE m3_shared_gate_tail_kernel ascendcl)
+# Host-only adapter: reuses the provider in the existing pinned device DSO.
+add_library(batch_shared_gate_tail_host SHARED host_variable.cpp)
+target_compile_features(batch_shared_gate_tail_host PRIVATE cxx_std_17)
+target_link_libraries(batch_shared_gate_tail_host PRIVATE ${CMAKE_DL_LIBS})
 if(DEFINED VLLM_ASCEND_INSTALL_PATH)
-    install(TARGETS m3_shared_gate_tail DESTINATION ${VLLM_ASCEND_INSTALL_PATH})
+    install(TARGETS m3_shared_gate_tail batch_shared_gate_tail_host DESTINATION ${VLLM_ASCEND_INSTALL_PATH})
 endif()

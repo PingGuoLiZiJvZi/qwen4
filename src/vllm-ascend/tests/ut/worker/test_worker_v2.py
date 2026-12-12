@@ -538,3 +538,60 @@ def test_mrv2_block_outermost_hybrid_budget_respects_shared_backing(with_kv_tran
         ):
             expected = 8230 if use_sparse or use_compress else 12345
             assert worker._scale_kv_cache_memory_for_multi_group(12345) == expected
+
+
+@pytest.mark.parametrize("timing_enabled", [False, True])
+def test_iteration_timing_spans_execute_and_async_sample(monkeypatch, timing_enabled):
+    """Timing decorates both Ascend RPCs without waiting for device work."""
+    from vllm.v1.outputs import AsyncModelRunnerOutput, ModelRunnerOutput
+
+    from vllm_ascend.worker import worker as worker_module
+
+    events = []
+    details, record = object(), object()
+    result = ModelRunnerOutput(req_ids=["request"], sampled_token_ids=[[7]])
+
+    class ImmediateOutput(AsyncModelRunnerOutput):
+        def get_output(self):
+            events.append("output")
+            return result
+
+        def get_kv_connector_output(self):
+            return None
+
+    class Timer:
+        def start(self, actual_details):
+            assert actual_details is details
+            events.append("start")
+
+        def finish(self):
+            events.append("finish")
+
+        def take_ready(self):
+            events.append("ready")
+            return [record]
+
+    worker = object.__new__(worker_module.NPUWorker)
+    worker.iteration_timer = Timer() if timing_enabled else None
+    worker.profiler, worker._pp_send_work = None, []
+    worker.parallel_config = SimpleNamespace(enable_fault_tolerance=False)
+    worker.log_memory_stats = lambda: None
+    worker.model_runner = SimpleNamespace(
+        is_pooling_model=False,
+        execute_model=lambda *_: events.append("execute"),
+        sample_tokens=lambda *_: (events.append("sample"), ImmediateOutput())[1],
+    )
+    monkeypatch.setattr(worker_module, "get_pp_group", lambda: SimpleNamespace(is_first_rank=True))
+    monkeypatch.setattr(worker_module, "get_ascend_config", lambda: SimpleNamespace(msmonitor_use_daemon=False))
+    assert worker.execute_model(SimpleNamespace(total_num_scheduled_tokens=1, iteration_details=details)) is None
+    output = worker.sample_tokens(None)
+    assert isinstance(output, AsyncModelRunnerOutput)
+    assert output.get_kv_connector_output() is None
+    assert output.get_output() is result
+    assert result.sampled_token_ids == [[7]]
+    assert events == (
+        ["start", "execute", "sample", "finish", "ready", "output"]
+        if timing_enabled
+        else ["execute", "sample", "output"]
+    )
+    assert result.iteration_records == ([record] if timing_enabled else [])

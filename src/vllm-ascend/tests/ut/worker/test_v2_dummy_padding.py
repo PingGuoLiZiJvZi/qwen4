@@ -9,7 +9,7 @@ import torch
 from vllm.config import CUDAGraphMode
 from vllm.v1.worker.gpu.dp_utils import dispatch_cg_and_sync_dp
 from vllm.v1.worker.gpu.input_batch import set_dummy_context
-from vllm.v1.worker.gpu.model_runner import GPUModelRunner
+from vllm.v1.worker.gpu.model_runner import BatchReqState, GPUModelRunner
 from vllm.v1.worker.utils import get_uniform_decode_token_count
 
 from vllm_ascend.worker.v2.aclgraph_utils import ModelAclGraphManager
@@ -45,7 +45,7 @@ def runner(buffers):
     return runner
 
 
-def _make_graph_manager(buffers, mode, uniform, capture_size):
+def _make_graph_manager(buffers, mode, uniform, capture_size, request_sizes=None):
     manager = ModelAclGraphManager.__new__(ModelAclGraphManager)
     manager.model_runner = SimpleNamespace(model=None)
     manager.vllm_config = SimpleNamespace(
@@ -55,10 +55,11 @@ def _make_graph_manager(buffers, mode, uniform, capture_size):
         uniform_decode_query_len=uniform,
     )
     manager.compilation_config = SimpleNamespace(
+        cudagraph_mode=mode,
         cudagraph_capture_sizes=[capture_size],
         max_cudagraph_capture_size=64,
         prefill_cudagraph_capture_token_sizes=[capture_size],
-        decode_cudagraph_capture_request_sizes=[(capture_size + uniform - 1) // uniform],
+        decode_cudagraph_capture_request_sizes=(request_sizes or [(capture_size + uniform - 1) // uniform]),
         max_decode_cudagraph_capture_tokens=None,
     )
     manager.decode_request_sizes = None
@@ -357,3 +358,96 @@ def test_attention_keeps_actual_queries_and_padded_dummy_inputs(
     assert kwargs["max_query_len"] == 2
     assert kwargs["query_start_loc_cpu"].tolist() == [0, 2]
     assert kwargs["seq_lens_np"].tolist() == [2]
+
+
+@pytest.mark.parametrize("live_reqs", range(1, 65))
+def test_no_mtp_decode_ceil_buckets_prepare_only_live_requests(runner, monkeypatch, live_reqs):
+    """Replay uses the next whole graph without making padding into requests."""
+    buckets = [2, 4, 8, 16, 24, 32, 48, 64]
+    expected = next(size for size in buckets if size >= live_reqs)
+    buffers = AscendInputBuffers(64, 128, torch.device("cpu"))
+    manager = _make_graph_manager(buffers, CUDAGraphMode.FULL_DECODE_ONLY, 1, 64, request_sizes=buckets)
+    desc, sync = dispatch_cg_and_sync_dp(manager, live_reqs, live_reqs, 1, 1, 0, max_query_len=1)
+    assert sync is None
+    assert desc.cg_mode == CUDAGraphMode.FULL
+    assert desc.num_reqs == desc.num_tokens == expected
+    assert sorted(d.num_reqs for d in manager._capture_descs[CUDAGraphMode.FULL]) == buckets
+
+    runner.input_buffers = buffers
+    runner.max_num_reqs, runner.max_num_tokens, runner.decode_query_len = 64, 128, 1
+    runner.device = torch.device("cpu")
+    runner._finegrained_tp_requires_graph = False
+    runner._is_diffusion_gemma = False
+    runner.use_fia = False
+    runner.sync_spec_pp_cpu_counts = False
+    runner.compilation_config = manager.compilation_config
+    runner.vllm_config.model_config = SimpleNamespace(runner_type="generate")
+    runner.model_config.rswa_window = None
+    runner.model_state = SimpleNamespace(num_new_sampled_tokens_per_step=1)
+    state_indices = np.arange(live_reqs - 1, -1, -1, dtype=np.intp)
+    req_ids = [f"request-{index}" for index in state_indices]
+    runner.req_states = SimpleNamespace(
+        req_id_to_index={f"request-{i}": i for i in range(64)},
+        num_computed_tokens_cpu=np.full(64, 4096, dtype=np.int32),
+        num_computed_tokens_np=np.full(64, 4096, dtype=np.int32),
+        num_computed_tokens=SimpleNamespace(gpu=torch.full((64,), 4096, dtype=torch.int32)),
+        last_sampled_tokens=torch.arange(64, dtype=torch.int32) + 100,
+        prefill_len=SimpleNamespace(gpu=torch.full((64,), 16, dtype=torch.int32)),
+        draft_tokens=None,
+    )
+    scheduler = SimpleNamespace(
+        num_scheduled_tokens=dict.fromkeys(req_ids, 1),
+        scheduled_spec_decode_tokens={},
+        has_structured_output_requests=False,
+    )
+    batch_state = BatchReqState(
+        req_ids=req_ids,
+        num_scheduled_tokens=np.ones(live_reqs, dtype=np.int32),
+        num_tokens=live_reqs,
+        num_draft_tokens_np=None,
+        idx_mapping_np=state_indices,
+        prefill_len_np=np.full(live_reqs, 16, dtype=np.int32),
+        num_computed_prefill_tokens_np=np.full(live_reqs, 16, dtype=np.int32),
+        is_prefilling_np=np.zeros(live_reqs, dtype=np.bool_),
+        max_seq_len_np=None,
+        has_prefill=False,
+        prefill_runs_as_decode_np=None,
+        decode_graph_eligible=True,
+    )
+
+    def copy_to_cpu(source, device=None, out=None):
+        tensor = torch.as_tensor(source).clone()
+        return tensor if out is None else out.copy_(tensor)
+
+    def prepare_positions(indices, starts, computed, positions, lengths):
+        lengths.zero_()
+        positions[:live_reqs].copy_(computed[indices].long())
+        lengths[:live_reqs].copy_(computed[indices] + 1)
+
+    def combine_tokens(ids, indices, sampled, starts, *unused):
+        ids[:live_reqs].copy_(sampled[indices])
+        return starts[1 : live_reqs + 1] - 1
+
+    module = "vllm_ascend.worker.v2.model_runner"
+    monkeypatch.setattr(f"{module}.async_copy_to_gpu", copy_to_cpu)
+    monkeypatch.setattr(f"{module}.prepare_pos_seq_lens", prepare_positions)
+    monkeypatch.setattr(f"{module}.combine_sampled_and_draft_tokens", combine_tokens)
+    monkeypatch.setattr(f"{module}.update_cos_sin", lambda *_: None)
+    buffers.input_ids.fill_(99)
+    buffers.positions.fill_(99)
+    buffers.seq_lens.fill_(99)
+    buffers.seq_lens_cpu.fill_(99)
+    batch = runner.prepare_inputs(scheduler, batch_state, desc, 0)
+
+    assert batch.num_reqs == batch.num_tokens == live_reqs
+    assert batch.num_reqs_after_padding == batch.num_tokens_after_padding == expected
+    assert batch.query_start_loc_np.tolist() == list(range(expected + 1))
+    assert batch.query_start_loc.tolist() == list(range(expected + 1))
+    assert batch.logits_indices.tolist() == list(range(live_reqs))
+    assert batch.idx_mapping.tolist() == state_indices.tolist()
+    assert batch.seq_lens.tolist() == [4097] * live_reqs + [0] * (expected - live_reqs)
+    assert batch.seq_lens_np[:expected].tolist() == batch.seq_lens.tolist()
+    assert batch.seq_lens_cpu_upper_bound.tolist() == batch.seq_lens.tolist()
+    assert batch.input_ids.tolist() == [i + 100 for i in state_indices] + [0] * (expected - live_reqs)
+    assert batch.positions.tolist() == [4096] * live_reqs + [0] * (expected - live_reqs)
+    assert batch.is_padding.tolist() == [False] * live_reqs + [True] * (expected - live_reqs)

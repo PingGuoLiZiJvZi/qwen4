@@ -49,6 +49,7 @@ from vllm_ascend.ops.triton.qwen4_exp.hc import (
 
 from . import ple_embedding  # noqa: F401 - register the OOT host embedding before model construction
 from vllm_ascend.ops.full_vocab_head_nz import prepare_full_vocab_head_weights
+from vllm_ascend.ops.single_token_joint_gdn_input_projection import summarize_joint_gdn_input_owners
 
 from .hc_fused import AscendTextGatedResidual, prepare_model_textgr_weights
 from .ple import AscendPCPPLELayer, AscendPLELayer, patch_upstream_ple_short_conv
@@ -183,6 +184,11 @@ class AscendQwen4ExpModel(upstream_model.Qwen4ExpModel):
             parent_hook()
         prepare_model_textgr_weights(self)
         prepare_full_vocab_head_weights(self)
+        # The generic loader has finished every quant-method weight hook before
+        # this backbone hook. Log original owner admission before Dynamo/capture.
+        summarize_joint_gdn_input_owners(
+            self, enabled=get_ascend_config().enable_single_token_joint_gdn_input_projection,
+        )
 
     def _apply(self, fn: "Callable[[Tensor], Tensor]", recurse: bool = True) -> Self:
         if not recurse or not self._share_qsa_topk_buffers:

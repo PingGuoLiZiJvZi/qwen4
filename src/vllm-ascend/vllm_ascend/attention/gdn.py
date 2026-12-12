@@ -42,6 +42,7 @@ from vllm.v1.attention.backends.utils import PAD_SLOT_ID
 
 from vllm_ascend.ascend_config import get_ascend_config
 from vllm_ascend.ops.native_gdn_full_chain import initialize_native_gdn_full_chain, try_native_gdn_full_chain
+from vllm_ascend.ops.single_token_joint_gdn_input_projection import can_use_joint_gdn_input_projection
 
 from vllm_ascend.attention.gdn_attn_builder import AscendGDNFusedAttentionBackend, AscendGDNPCPBackend
 from vllm_ascend.attention.gdn_recoverssm_metadata import AscendGDNRecoverSSMAttentionBackend
@@ -191,6 +192,7 @@ def initialize_packed_conv_weight(layer: nn.Module) -> None:
         initialize_native_gdn_full_chain(
             layer, _get_packed_conv_weights(layer),
             enabled=getattr(get_ascend_config(), "enable_native_single_token_gdn_full_chain", False) is True,
+            batch2_enabled=getattr(get_ascend_config(), "enable_small_query_native_gdn_full_chain", False) is True,
         )
         return result
 
@@ -411,6 +413,7 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
         initialize_native_gdn_full_chain(
             self, _get_packed_conv_weights(self),
             enabled=getattr(get_ascend_config(), "enable_native_single_token_gdn_full_chain", False) is True,
+            batch2_enabled=getattr(get_ascend_config(), "enable_small_query_native_gdn_full_chain", False) is True,
         )
 
     # Cached fused-op availability probe result, shared across all layers so the
@@ -607,8 +610,13 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
                 if torch.compiler.is_compiling():
                     # Stream/event lifetime operations are eager-only and cannot
                     # be represented in the FX graph used for ACLGraph capture.
-                    packed_qkvz, _ = self.in_proj_qkvz(hidden_states)
-                    packed_ba, _ = self.in_proj_ba(hidden_states)
+                    if can_use_joint_gdn_input_projection(self, hidden_states, pcp_group):
+                        packed_qkvz, packed_ba = torch.ops.vllm.single_token_joint_gdn_input_projection(
+                            hidden_states, self.in_proj_qkvz.weight, self.in_proj_ba.weight,
+                        )
+                    else:
+                        packed_qkvz, _ = self.in_proj_qkvz(hidden_states)
+                        packed_ba, _ = self.in_proj_ba(hidden_states)
                 else:
                     main_stream = torch.npu.current_stream()
                     ba_stream = _gdn_ba_stream()
@@ -1423,13 +1431,15 @@ def _native_packed_gdn_views(layer, mixed_qkvz, mixed_ba):
     The new packed library owns idle zeroing. An explicitly selected legacy
     library still needs the original prepare, including its zero-output write.
     """
-    engine = getattr(layer, "_native_gdn_full_chain", None)
+    rows = mixed_qkvz.shape[0]
+    engine = (getattr(layer, "_native_gdn_full_chain", None) if rows == 1
+              else getattr(layer, "_native_gdn_batch2_chain", None) if rows == 2 else None)
     if getattr(engine, "supports_packed_projection_views", False) is not True:
         return None
     if (
         (layer.key_dim * 2 + layer.value_dim) // layer.tp_size != 4096
         or layer.num_v_heads // layer.tp_size != 16 or layer.head_v_dim != 128
-        or mixed_qkvz.shape != (1, 6144) or mixed_ba.shape != (1, 32)
+        or mixed_qkvz.shape != (rows, 6144) or mixed_ba.shape != (rows, 32)
         or mixed_qkvz.dtype != torch.bfloat16 or mixed_ba.dtype != torch.bfloat16
         or mixed_qkvz.device != mixed_ba.device
         or mixed_qkvz.stride(1) != 1 or mixed_ba.stride(1) != 1
@@ -1437,7 +1447,7 @@ def _native_packed_gdn_views(layer, mixed_qkvz, mixed_ba):
         return None
     return (
         mixed_qkvz[:, :4096],
-        mixed_qkvz[:, 4096:].view(1, 16, 128),
+        mixed_qkvz[:, 4096:].view(rows, 16, 128),
         mixed_ba[:, :16],
         mixed_ba[:, 16:],
     )

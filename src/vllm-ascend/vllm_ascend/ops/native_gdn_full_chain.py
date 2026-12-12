@@ -103,9 +103,10 @@ def get_native_gdn_full_chain(device: torch.device, library_path: str | None = N
     return NativeGDNFullChain(device, library_path)
 
 
-def initialize_native_gdn_full_chain(layer, conv_weight, *, enabled: bool, library_path: str | None = None):
+def initialize_native_gdn_full_chain(layer, conv_weight, *, enabled: bool, library_path: str | None = None, batch2_enabled: bool = False):
     """Weight-loading hook; no cache tensors or fake-tensor decisions here."""
     layer._native_gdn_full_chain = None
+    layer._native_gdn_batch2_chain = None
     if enabled is not True:
         return
     if (layer.head_k_dim, layer.head_v_dim, layer.num_k_heads // layer.tp_size, layer.num_v_heads // layer.tp_size) != (128, 128, 8, 16):
@@ -113,6 +114,10 @@ def initialize_native_gdn_full_chain(layer, conv_weight, *, enabled: bool, libra
     if conv_weight.device.type != "npu" or conv_weight.dtype != torch.bfloat16:
         return
     layer._native_gdn_full_chain = get_native_gdn_full_chain(conv_weight.device, library_path)
+    if batch2_enabled is True and library_path is None:
+        from .native_batch_gdn_full_chain import get_native_batch_gdn_full_chain
+
+        layer._native_gdn_batch2_chain = get_native_batch_gdn_full_chain(conv_weight.device)
     logger.info_once(
         "Native single-token BF16 GDN sigmoid full-chain handle prepared (output activation=%s, norm dtype=%s, eps=%s); live cache layout guarded at dispatch",
         layer.norm.activation, layer.norm.weight.dtype, layer.norm.eps,
@@ -126,11 +131,13 @@ def try_native_gdn_full_chain(layer, metadata, mixed_qkv, b, a, z, core_attn_out
     The existing opaque op contains this runtime dispatch; Dynamo's fake body
     is unchanged. False means fall through the original complete path.
     """
-    engine = getattr(layer, "_native_gdn_full_chain", None)
+    rows = metadata.num_actual_tokens
+    engine = (getattr(layer, "_native_gdn_full_chain", None) if rows == 1
+              else getattr(layer, "_native_gdn_batch2_chain", None) if rows == 2 else None)
     if engine is None:
         return False
-    if (metadata.num_actual_tokens, metadata.num_prefills, metadata.num_decodes, metadata.num_decode_tokens,
-            metadata.num_spec_decodes) != (1, 0, 1, 1, 0):
+    if (metadata.num_prefills, metadata.num_decodes, metadata.num_decode_tokens,
+            metadata.num_spec_decodes) != (0, rows, rows, 0):
         return False
     if not fuse_recurrent or z is None or norm_scatter_out is not None or getattr(metadata, "checkpoint", None) is not None:
         return False
@@ -147,7 +154,7 @@ def try_native_gdn_full_chain(layer, metadata, mixed_qkv, b, a, z, core_attn_out
         return False
     indices = metadata.non_spec_state_indices_tensor
     conv_indices = metadata.non_spec_decode_metadata.causal_conv1d.cache_indices
-    if indices is None or conv_indices is None or indices.numel() != 1 or conv_indices.numel() < 1:
+    if indices is None or conv_indices is None or indices.numel() != rows or conv_indices.numel() < rows:
         return False
     # Builder aliases both first slots for the non-spec single-request path;
     # this proves identity without a device read or per-token copy.

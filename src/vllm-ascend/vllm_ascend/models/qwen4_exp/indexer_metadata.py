@@ -8,6 +8,9 @@ from vllm.models.qwen4_exp.common.qsa_indexer import (
 )
 
 
+from .short_context_decode import bounded_qsa_common_metadata, mark_short_context_metadata
+
+
 class AscendQSAIndexerMetadataBuilder(QSAIndexerMetadataBuilder):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -20,7 +23,8 @@ class AscendQSAIndexerMetadataBuilder(QSAIndexerMetadataBuilder):
             self._native_single_qsa_metadata = get_native_single_qsa_metadata(self.token_to_req_buffer.device)
 
     def build(self, common_prefix_len, common_attn_metadata, fast_build=False):
-        m = common_attn_metadata
+        role = "compressed" if not self.is_circular_buffer and self.compress_ratio == 4 else "raw"
+        m = bounded_qsa_common_metadata(common_attn_metadata, role=role)
         if not (
             self.reorder_batch_threshold is not None and self.reorder_batch_threshold >= 1
             and m.num_reqs == m.num_actual_tokens == m.max_query_len == 1
@@ -51,7 +55,7 @@ class AscendQSAIndexerMetadataBuilder(QSAIndexerMetadataBuilder):
                 request_capacity=self.request_capacity if build_k_work else None,
             )
         token_to_req, positions, visible_blocks, slots = prepared
-        return QSAIndexerMetadata(
+        metadata = QSAIndexerMetadata(
             block_table=m.block_table_tensor, slot_mapping=slots, seq_lens=m.seq_lens,
             query_start_loc=m.query_start_loc, token_to_req=token_to_req,
             logical_positions=positions, visible_blocks=visible_blocks, k_work_metadata=k_work,
@@ -60,3 +64,4 @@ class AscendQSAIndexerMetadataBuilder(QSAIndexerMetadataBuilder):
             decode_query_len=1, max_seq_len=m.max_seq_len,
             storage_block_size=self.storage_block_size, compress_ratio=self.compress_ratio,
         )
+        return mark_short_context_metadata(metadata) if m is not common_attn_metadata else metadata

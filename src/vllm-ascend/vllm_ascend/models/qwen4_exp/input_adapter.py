@@ -25,6 +25,7 @@ from vllm_ascend.ops.li_metadata_diagnostic import (
 from vllm_ascend.ops.gbsa import _gbsa_metadata_op
 
 from .gbsa import GBSA_COMPRESS_RATIO, GBSA_PAGE_SIZE
+from .short_context_decode import single_token_indexer_metadata_supported
 
 _METADATA_GRAPH_CACHE_LIMIT = 8
 
@@ -149,8 +150,10 @@ class _Qwen4ExpPreparedRotaryEmbedding(torch.nn.Module):
 class Qwen4ExpPreparedInputAdapter:
     """Prepare model-specific replay inputs without changing public MRV2."""
 
-    def __init__(self, layers: Iterable[torch.nn.Module], *, enable_joint_target: bool = False) -> None:
+    def __init__(self, layers: Iterable[torch.nn.Module], *, enable_joint_target: bool = False,
+                 vllm_config: Any = None) -> None:
         self._layers = tuple(layers)
+        self._bucket_preparation_graphs = None
         self._rope_buffers: dict[tuple[int, tuple[int, ...], torch.dtype, torch.device], torch.Tensor] = {}
         self._graph_query_offsets: dict[tuple[torch.device, int, int], torch.Tensor] = {}
         self._metadata_buffers: dict[tuple[object, ...], torch.Tensor] = {}
@@ -158,6 +161,13 @@ class Qwen4ExpPreparedInputAdapter:
         from vllm_ascend.ops.gbsa_provider_owner import ProviderMetadataOwner
 
         config = get_ascend_config()
+        self._b8_gbsa_fd16 = None
+        if getattr(config, "enable_b8_gbsa_fd16", False) is True and self._layers:
+            from vllm_ascend.ops.gbsa_b8_fd16 import initialize_b8_gbsa_fd16
+
+            self._b8_gbsa_fd16 = initialize_b8_gbsa_fd16(
+                self._layers[0].q_norm.weight.device, vllm_config, config,
+            )
         self._gbsa_provider_owner = (
             ProviderMetadataOwner() if getattr(config, "enable_provider_owned_gbsa_schedule", False) is True
             and config.enable_native_gbsa is True else None
@@ -254,8 +264,27 @@ class Qwen4ExpPreparedInputAdapter:
             input_batch.num_tokens_after_padding,
         )
 
-    def prepare_positions(self, positions: torch.Tensor, num_tokens: int) -> None:
-        """Prepare one- or three-axis MRoPE positions for capture/replay."""
+    def configure_bucket_graphs(self, request_sizes: Iterable[int]) -> None:
+        """Opt ordinary q=1 decode into startup-only QSA/RoPE child graphs."""
+        from .bucket_preparation_graph import BucketPreparationGraphs
+
+        self._bucket_preparation_graphs = BucketPreparationGraphs(self, tuple(request_sizes))
+
+    def capture_bucket_graphs(self, stream: Any = None) -> None:
+        bank = getattr(self, "_bucket_preparation_graphs", None)
+        if bank is not None:
+            bank.capture(stream)
+
+    def prepare_positions(
+        self, positions: torch.Tensor, num_tokens: int, *, for_capture: bool = False,
+    ) -> None:
+        bank = getattr(self, "_bucket_preparation_graphs", None)
+        if bank is not None and bank.prepare_positions(positions, num_tokens, for_capture=for_capture):
+            return
+        self._prepare_positions_native(positions, num_tokens)
+
+    def _prepare_positions_native(self, positions: torch.Tensor, num_tokens: int) -> None:
+        """Original row gather; graph capture does not replace its arithmetic."""
         if positions.ndim == 1:
             positions = positions[:num_tokens]
         elif positions.ndim == 2:
@@ -328,8 +357,12 @@ class Qwen4ExpPreparedInputAdapter:
         metadata: dict[str, Any],
         *,
         full_graph: bool,
+        for_capture: bool = False,
     ) -> None:
         """Attach QSA schedules to model metadata before graph replay."""
+        bank = getattr(self, "_bucket_preparation_graphs", None)
+        if bank is not None and bank.prepare_metadata(metadata, full_graph=full_graph, for_capture=for_capture):
+            return
         self._isolate_joint_receiver_metadata(metadata)
         owner = self._m3_joint_owner
         if owner is not None and owner.available and owner.sealed:
@@ -479,6 +512,8 @@ class Qwen4ExpPreparedInputAdapter:
                 int(getattr(main, "max_query_len", 1)), tuple(main.block_table.shape),
                 tuple(_tensor_storage_signature(t) if t is not None else None
                       for t in self._metadata_graph_inputs(main, raw, compressed)),
+                getattr(main, "qsa_short_context_domain", None),
+                getattr(compressed, "qsa_short_context_domain", None),
             )
             # Warmup may use this inner graph before the complete parent
             # capture. Keep its producer and layout caches mode-isolated too.
@@ -549,6 +584,7 @@ class Qwen4ExpPreparedInputAdapter:
         self,
         signature: tuple[object, ...],
         generated: torch.Tensor,
+        *, b8_fd16_inputs: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
     ) -> torch.Tensor:
         kind = str(signature[0]) if signature else "operator"
         key = (*signature, generated.dtype, generated.device)
@@ -558,7 +594,12 @@ class Qwen4ExpPreparedInputAdapter:
             self._metadata_buffers[key] = buffer
         elif buffer.shape != generated.shape:
             raise RuntimeError(f"QSA {kind} metadata shape changed for a fixed graph signature")
-        buffer.copy_(generated)
+        engine = getattr(self, "_b8_gbsa_fd16", None)
+        if (b8_fd16_inputs is not None and engine is not None
+                and engine.supports(generated, buffer, *b8_fd16_inputs)):
+            engine.rewrite(generated, buffer, *b8_fd16_inputs)
+        else:
+            buffer.copy_(generated)
         return buffer
 
     def _prepare_lightning(
@@ -575,11 +616,11 @@ class Qwen4ExpPreparedInputAdapter:
         requests = metadata.seq_lens.shape[0]
         if (
             full_graph and rows == metadata.num_actual_tokens == requests == 1
-            and getattr(layer.indexer, "_ascend_single_token_indexer", False)
-            and getattr(metadata, "pcp_context", None) is None
+            and single_token_indexer_metadata_supported(layer, metadata)
         ):
-            # The custom selector has no CANN schedule. Defer scheduling to
-            # the native forward branch if its runtime layout check fails.
+            # Only the supported fixed scorer domain needs no CANN schedule.
+            # Configured1M and incompatible cache/metadata layouts retain the
+            # original shared preparation instead of regenerating it in forward.
             metadata.qsa_lightning_v2_metadata = None
             return
         lengths = metadata.seq_lens[:requests]
@@ -798,8 +839,19 @@ class Qwen4ExpPreparedInputAdapter:
             [1, GBSA_COMPRESS_RATIO], max_seqlen_q=max_query_len,
             max_seqlen_kv=int(main.block_table.shape[1] * GBSA_PAGE_SIZE), **common,
         )
+        b8_fd16_inputs = None
+        if getattr(self, "_b8_gbsa_fd16", None) is not None:
+            from vllm_ascend.ops.gbsa_b8_fd16 import b8_metadata_domain
+
+            if b8_metadata_domain(
+                layer, main, raw, full_graph=full_graph, rows=rows, requests=requests,
+                max_query_len=max_query_len, max_groups=max_groups,
+                fixed_width=fixed_width, graph_cu_q=graph_cu_q,
+            ):
+                b8_fd16_inputs = (sparse_count, kv_lengths, cu_q)
         main.qsa_gbsa_metadata = (
-            generated if request_layout and graph_cu_q is None else self._persistent_metadata(signature, generated)
+            generated if request_layout and graph_cu_q is None
+            else self._persistent_metadata(signature, generated, b8_fd16_inputs=b8_fd16_inputs)
         )
         prepared_this_step[signature] = main.qsa_gbsa_metadata
         owner = self._gbsa_provider_owner

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Optional runtime evidence accepted by batch_decode/analyze.py; no hook is installed by this tool",
+  "type": "object",
+  "required": ["rank", "step", "request_ids", "num_actual_requests", "padded_num_requests", "is_decode", "query_lens", "seq_lens", "num_speculative_tokens"],
+  "properties": {
+    "rank": {"type": "integer", "minimum": 0},
+    "step": {"type": "integer", "minimum": 0},
+    "request_ids": {"type": "array", "items": {"type": "string"}},
+    "num_actual_requests": {"type": "integer", "minimum": 1},
+    "padded_num_requests": {"type": "integer", "minimum": 1},
+    "is_decode": {"const": true},
+    "query_lens": {"type": "array", "items": {"const": 1}},
+    "seq_lens": {"type": "array", "items": {"type": "integer", "minimum": 1}},
+    "num_speculative_tokens": {"const": 0},
+    "timing_scope": {"const": "full_decode_step", "description": "Only set if measured duration covers metadata/preparation, forward, LM head and sampling. A graph timer must not use this scope."},
+    "full_step_wall_ms": {"type": "number", "exclusiveMinimum": 0},
+    "full_step_device_ms": {"type": "number", "exclusiveMinimum": 0},
+    "forward_device_ms": {"type": "number", "exclusiveMinimum": 0}
+  }
+}
