@@ -1805,6 +1805,9 @@ def _setup_compile_backend(
                 "vllm::dsa_v41_forward",
                 "vllm::minimax_m3_fused_sparse_forward",
                 "vllm::glm5next_kda_forward_with_output",
+                # GDN reads query boundaries and recurrent state slots from
+                # the live forward context, not from the FX input tensors.
+                "vllm::qwen_gdn_packed_attention_core_norm_with_output",
                 "vllm::step5_sparse_attention_forward",
             ]
         )

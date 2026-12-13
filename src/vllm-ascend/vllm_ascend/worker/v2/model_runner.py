@@ -820,7 +820,11 @@ class NPUModelRunner(GPUModelRunner):
                 if profile_only:
                     raise NotImplementedError("Graph memory profiling is unavailable in this vLLM version.")
                 return super().capture_model()
-            return super().capture_model(profile_only=profile_only)
+            captured = super().capture_model(profile_only=profile_only)
+        warmup = getattr(self.model_state, "warmup_prefill_graphs", None)
+        if not profile_only and warmup is not None:
+            warmup(self)
+        return captured
 
     # runtime_guard_step must stay INNER (below @torch.inference_mode()) so the
     # wave sync keeps running inside the inference-mode context.

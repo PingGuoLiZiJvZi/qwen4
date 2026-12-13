@@ -8,7 +8,7 @@ export HCCL_BUFFSIZE=512
 export HCCL_OP_EXPANSION_MODE="${HCCL_OP_EXPANSION_MODE:-HOST_TS}"
 export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 OMP_PROC_BIND=false
-export VLLM_ENGINE_READY_TIMEOUT_S=2400 VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=3000
+export VLLM_ENGINE_READY_TIMEOUT_S="${VLLM_ENGINE_READY_TIMEOUT_S:-2400}" VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=3000
 profiler_flags=()
 if [[ -n "${PROFILER_CONFIG:-}" ]]; then
   profiler_flags=(--profiler-config "$PROFILER_CONFIG")
@@ -49,7 +49,8 @@ exec vllm serve /model "${additional_flags[@]}" "${compilation_flags[@]}" "${pro
   --tensor-parallel-size 2 \
   "${speculative_flags[@]}" \
   --max-model-len "${MAX_MODEL_LEN:-32768}" \
-  --max-num-seqs "${MAX_NUM_SEQS:-64}" --max-num-batched-tokens 2048 \
+  --max-num-seqs "${MAX_NUM_SEQS:-64}" \
+  --max-num-batched-tokens "${MAX_NUM_BATCHED_TOKENS:-2048}" \
   --gpu-memory-utilization 0.90 \
   --engram-config '{"cpu_offload":true,"dp_shared_memory":false}' \
   --reasoning-parser qwen4 --tool-call-parser qwen4 --enable-auto-tool-choice \

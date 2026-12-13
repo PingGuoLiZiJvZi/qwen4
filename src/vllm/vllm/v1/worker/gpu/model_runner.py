@@ -1987,14 +1987,10 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             allow_skip_drafts=scheduler_output.skip_drafts,
             context_domain=context_domain,
         )
-        if not dummy_run and num_toks <= self.decode_query_len:
-            logger.info(
-                "QWEN4_GRAPH_DISPATCH reqs=%s tokens=%s uniform=%s domain=%s eager=%s mode=%s padded=%s",
-                num_reqs, num_toks, uniform_tok_count, context_domain,
-                model_requires_eager or is_profile or skip_compiled,
-                batch_desc.cg_mode.name, batch_desc.num_tokens,
-            )
-
+        # Dispatch may supply the generic decode domain for legacy/speculator
+        # callers that omitted the model-specific keyword. Keep input metadata
+        # in lockstep with the descriptor selected by the manager.
+        context_domain = batch_desc.context_domain
         if batch_desc.num_tokens == 0:
             # All DP ranks have zero tokens to run.
             empty_output = self.kv_connector.no_forward(scheduler_output)
@@ -2006,6 +2002,13 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             # Prepare all the inputs and copy to the input buffers.
             if self.observability_config.cudagraph_metrics:
                 cudagraph_stats = make_cudagraph_stats(batch_desc, num_toks)
+                logger.debug(
+                    "QWEN4_CG_SELECT reqs=%s tokens=%s uniform=%s domain=%s "
+                    "need_eager=%s reuse_eager=%s mode=%s desc_tokens=%s",
+                    num_reqs, num_toks, uniform_tok_count, context_domain,
+                    model_requires_eager or is_profile or skip_compiled,
+                    False, batch_desc.cg_mode.name, batch_desc.num_tokens,
+                )
             assert batch_req_state is not None
             input_batch = self.prepare_inputs(
                 scheduler_output, batch_req_state, batch_desc, num_active_loras

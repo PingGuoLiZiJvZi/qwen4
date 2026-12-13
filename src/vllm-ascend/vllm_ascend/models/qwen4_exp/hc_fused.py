@@ -254,6 +254,76 @@ direct_register_custom_op(
 )
 
 
+def _reduce_combine_mix(
+    hidden: torch.Tensor,
+    partial: torch.Tensor,
+    injection: torch.Tensor,
+    gamma: torch.Tensor,
+    down_nd: torch.Tensor,
+    up_nd: torch.Tensor,
+    down_nz: torch.Tensor,
+    up_nz: torch.Tensor,
+    eps: float,
+    hc_count: int,
+    lowrank: int,
+    use_combine: bool,
+    small_query_nz: bool,
+    producer: str,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Shard HC rows across TP2 only inside an aligned Piecewise capture."""
+    from vllm.distributed import get_tp_group
+    from vllm.forward_context import in_piecewise_cudagraph
+    from vllm_ascend.ops.register_custom_ops import (
+        _maybe_all_reduce_tensor_model_parallel_impl,
+        _peer_block_all_reduce_impl,
+        _routed_output_is_reduced,
+    )
+
+    tp = get_tp_group()
+    rows = partial.shape[0]
+    shard = rows >= 128 and rows % 2 == 0 and in_piecewise_cudagraph()
+    if shard:
+        half = rows // 2
+        start = tp.rank_in_group * half
+        local = slice(start, start + half)
+        # The first residual after PLE still has all rows. Following layers
+        # carry local residuals and injection weights across attention breaks.
+        if hidden.shape[0] == rows:
+            hidden, injection = hidden[local], injection[local]
+        already_reduced = producer not in ("gdn", "qsa") and (
+            _routed_output_is_reduced(producer)
+            or getattr(get_forward_context().no_compile_layers[producer],
+                       "_shared_gate_add_returns_reduced_output", False)
+        )
+        block = partial[local] if already_reduced else tp.reduce_scatter(partial, 0)
+    elif producer == "gdn":
+        block = _peer_block_all_reduce_impl(partial)
+    elif producer == "qsa":
+        block = tp.all_reduce(partial)
+    else:
+        block = _maybe_all_reduce_tensor_model_parallel_impl(partial, producer)
+    residual, mixed, weights = _textgr_combine_mix_runtime(
+        hidden, block, injection, gamma, down_nd, up_nd, down_nz, up_nz,
+        eps, hc_count, lowrank, use_combine, small_query_nz,
+    )
+    return residual, tp.all_gather(mixed, 0) if shard else mixed, weights
+
+
+def _reduce_combine_mix_fake(*args):
+    # The same symbolic graph also serves FULL decode. Only the HC consumers
+    # in the compiled pieces can see the local rows at capture time.
+    return _textgr_combine_mix_runtime_fake(*args[:-1])
+
+
+direct_register_custom_op(
+    op_name="qwen4_exp_reduce_combine_mix",
+    op_func=_reduce_combine_mix,
+    fake_impl=_reduce_combine_mix_fake,
+    mutates_args=[],
+    dispatch_key="PrivateUse1",
+)
+
+
 class AscendTextGatedResidual(GatedResidual):
     """Preserve the upstream checkpoint and prepare both Ascend weight layouts."""
 

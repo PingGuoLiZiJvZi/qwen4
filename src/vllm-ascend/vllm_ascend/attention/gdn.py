@@ -45,6 +45,7 @@ from vllm_ascend.ops.native_gdn_full_chain import initialize_native_gdn_full_cha
 from vllm_ascend.ops.single_token_joint_gdn_input_projection import can_use_joint_gdn_input_projection
 
 from vllm_ascend.attention.gdn_attn_builder import AscendGDNFusedAttentionBackend, AscendGDNPCPBackend
+from vllm_ascend.attention.qwen4_prefill_graph import try_packed_prefill_graph
 from vllm_ascend.attention.gdn_recoverssm_metadata import AscendGDNRecoverSSMAttentionBackend
 from vllm_ascend.attention.utils import (
     maybe_save_kv_layer_to_connector,
@@ -1530,7 +1531,16 @@ def qwen_gdn_packed_attention_core_norm_with_output(
     layer_name: str,
     is_prefill: bool,
 ) -> None:
-    layer = get_forward_context().no_compile_layers[layer_name]
+    ctx = get_forward_context()
+    layer = ctx.no_compile_layers[layer_name]
+    if mixed_qkvz.shape[0] >= 128 and try_packed_prefill_graph(
+        ctx, layer, mixed_qkvz, mixed_ba, core_attn_out, _run_packed_gdn
+    ):
+        return
+    _run_packed_gdn(layer, mixed_qkvz, mixed_ba, core_attn_out)
+
+
+def _run_packed_gdn(layer, mixed_qkvz, mixed_ba, core_attn_out):
     views = _native_packed_gdn_views(layer, mixed_qkvz, mixed_ba)
     if views is not None:
         mixed_qkv, z, b, a = views

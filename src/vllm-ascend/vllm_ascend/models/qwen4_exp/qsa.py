@@ -533,6 +533,7 @@ class AscendQSAIndexer(upstream_indexer.QSAIndexer):
         projected_index_key: torch.Tensor | None = None,
         indexer_pcp_payload: torch.Tensor | None = None,
         prepare_gbsa_selection: bool = False,
+        causal_union: bool = False,
     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
         """Run separate Ascend preparation with main's packed-input ABI."""
         del attn, qkv, slot_mapping, gate_out
@@ -594,7 +595,7 @@ class AscendQSAIndexer(upstream_indexer.QSAIndexer):
                 pcp_payload=indexer_pcp_payload,
             )
 
-        if self.skip_topk:
+        if self.skip_topk or causal_union:
             if out is None:
                 raise RuntimeError("QSA top-k reuse requires an output buffer")
             return out, None
@@ -1200,6 +1201,25 @@ class AscendQSAMetadataBuilder(upstream_qsa.Qwen4ExpQSAMetadataBuilder):
             compressed_metadata.seq_lens,
             main_metadata.block_table,
         )
+        if (
+            getattr(main_metadata, "qsa_fresh_prompt", False)
+            and layer.indexer.token_topk == 2048 and layer.indexer.compress_ratio == 4
+            and not layer.indexer.skip_topk
+            and self.vllm_config.speculative_config is None
+            and self.vllm_config.compilation_config.cudagraph_mode == CUDAGraphMode.FULL_AND_PIECEWISE
+        ):
+            from .gbsa_union import causal_union_inputs
+
+            plan = main_metadata.qsa_request_plan
+            (batch,) = plan.prepared_union_batches
+            # Cache only the seven bounded prefill sizes, never request-specific KV data.
+            if not hasattr(self, "_causal_unions"):
+                self._causal_unions = {}
+            n = main_metadata.num_actual_tokens
+            if n not in self._causal_unions:
+                self._causal_unions[n] = causal_union_inputs(n, device)
+            prepared = replace(batch, causal_inputs=self._causal_unions[n])
+            main_metadata.qsa_request_plan = replace(plan, prepared_union_batches=(prepared,))
         prepared_metadata_ids.add(id(main_metadata))
 
     def build(
@@ -1250,6 +1270,15 @@ class AscendQSAMetadataBuilder(upstream_qsa.Qwen4ExpQSAMetadataBuilder):
                 common_attn_metadata.query_start_loc_cpu,
                 common_attn_metadata.num_actual_tokens,
                 phases,
+            )
+            lens = getattr(common_attn_metadata, "seq_lens_cpu_upper_bound", None)
+            metadata.qsa_fresh_prompt = (
+                pcp_context is None and common_attn_metadata.num_reqs == 1
+                and metadata.num_actual_tokens in (128, 256, 512, 768, 1024, 1536, 2048)
+                and lens is not None and lens.device.type == "cpu"
+                and lens.tolist() == [metadata.num_actual_tokens]
+                and len(metadata.qsa_request_plan.union_batches) == 1
+                and metadata.qsa_request_plan.covered_rows == metadata.num_actual_tokens
             )
         # A packed query segment is the causal suffix of its request. Graph
         # padding and PCP sharding can break that relationship.
@@ -1830,6 +1859,31 @@ class AscendQwen4ExpQSAAttention(upstream_qsa.Qwen4ExpQSAAttention):
         fused_projection: torch.Tensor | None = None,
         index_projection: torch.Tensor | None = None,
     ) -> None:
+        if qkv is not None and hidden_states.shape[0] >= 128 and query is key is value is None:
+            from vllm_ascend.attention.qwen4_prefill_graph import try_causal_qsa_graph
+
+            if (prepared_input is None and fused_projection is None and index_projection is None
+                    and try_causal_qsa_graph(get_forward_context(), self, hidden_states, positions, output, qkv, gate)):
+                return
+        self._run_qsa_impl(
+            hidden_states, positions, query, key, value, output, qkv, gate, prepared_input,
+            fused_projection, index_projection,
+        )
+
+    def _run_qsa_impl(
+        self,
+        hidden_states: torch.Tensor,
+        positions: torch.Tensor,
+        query: torch.Tensor | None,
+        key: torch.Tensor | None,
+        value: torch.Tensor | None,
+        output: torch.Tensor,
+        qkv: torch.Tensor | None = None,
+        gate: torch.Tensor | None = None,
+        prepared_input: PreparedLinearInput | None = None,
+        fused_projection: torch.Tensor | None = None,
+        index_projection: torch.Tensor | None = None,
+    ) -> None:
         metadata = get_forward_context().attn_metadata
         if isinstance(metadata, list):
             metadata = metadata[0]
@@ -1893,7 +1947,14 @@ class AscendQwen4ExpQSAAttention(upstream_qsa.Qwen4ExpQSAAttention):
                 allow_source_row_map=_allow_qsa_source_row_map(self.indexer.skip_topk),
             )
             write_key, write_value = gathered_main_kv.unbind(dim=1)
-        can_fuse_main_store = self._can_fuse_main_kv_store(
+        plan = getattr(main_metadata, "qsa_request_plan", None)
+        causal_union = bool(
+            plan is not None and plan.prepared_union_batches
+            and plan.prepared_union_batches[0].causal_inputs is not None
+        )
+        # Without a selection kernel, store main KV explicitly. The indexer
+        # still updates the raw and compressed keys for subsequent decode.
+        can_fuse_main_store = not causal_union and self._can_fuse_main_kv_store(
             write_key,
             write_value,
             main_key_cache,
@@ -1936,6 +1997,7 @@ class AscendQwen4ExpQSAAttention(upstream_qsa.Qwen4ExpQSAAttention):
             projected_index_key=projected_index_key,
             indexer_pcp_payload=indexer_pcp_payload,
             prepare_gbsa_selection=prepare_gbsa_selection,
+            causal_union=causal_union,
         )
         if selected.shape != (num_tokens, self.indexer.output_width):
             raise RuntimeError("QSA indexer returned an invalid selection shape")

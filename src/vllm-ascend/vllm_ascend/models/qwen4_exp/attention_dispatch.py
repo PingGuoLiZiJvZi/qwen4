@@ -35,6 +35,7 @@ class QSAUnionPreparedBatch:
     block_table: torch.Tensor
     group_row_map: torch.Tensor
     max_query_length: int
+    causal_inputs: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None
 
 
 @dataclass(frozen=True)
@@ -190,7 +191,10 @@ def dispatch_qsa_attention(
     # Device KV
     # lengths, positions and page tables may change between graph replays.
     global _union_inputs_available
-    if request_plan is None or not _union_inputs_available:
+    if request_plan is None or (
+        not _union_inputs_available
+        and not any(batch.causal_inputs is not None for batch in request_plan.prepared_union_batches)
+    ):
         return qsa_gbsa_attention(
             query,
             key_cache,

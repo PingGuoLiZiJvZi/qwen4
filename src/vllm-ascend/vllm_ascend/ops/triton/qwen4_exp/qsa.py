@@ -18,6 +18,29 @@ _FUSED_MROPE_SECTIONS = (11, 11, 10)
 
 
 @triton.jit
+def _pack_qsa_prefill_rows(
+    ids, positions, lengths, requests, output,
+    rows, num_requests, output_stride, BLOCK_M: tl.constexpr,
+):
+    # Keep the 512 group columns contiguous. The three open-group token
+    # indices occupy a separate tail in both the compact and wide buffers.
+    row = tl.program_id(0) * BLOCK_M + tl.arange(0, BLOCK_M)
+    col = tl.arange(0, 512)
+    live = row < rows
+    pos = tl.load(positions + row, live, -1).to(tl.int32) + 1
+    req = tl.load(requests + row, live, 0).to(tl.int32)
+    safe_req = tl.minimum(tl.maximum(req, 0), num_requests - 1)
+    length = tl.load(lengths + safe_req, (req >= 0) & (req < num_requests), 0)
+    end = tl.minimum(pos, length)
+    group = tl.load(ids + row[:, None] * 512 + col[None, :], live[:, None], 0).to(tl.int32)
+    tl.store(output + row[:, None] * output_stride + col[None, :],
+             tl.where(col[None, :] < end[:, None] // 4, group, -1), live[:, None])
+    tail = (pos // 4) * 4
+    for j in tl.static_range(3):
+        tl.store(output + row * output_stride + 512 + j, tl.where(tail + j < end, tail + j, -1), live)
+
+
+@triton.jit
 def _pack_qsa_group_indices_kernel(
     block_indices_ptr,
     query_positions_ptr,
@@ -458,6 +481,17 @@ def pack_qsa_group_indices_npu(
             BLOCK_SIZE=block_size,
             USE_SOURCE_ROW_MAP=source_row_map is not None,
             num_warps=4,
+        )
+        return out
+    if (
+        block_indices.shape[0] >= 128 and block_topk == 512 and compress_ratio == 4
+        and sequence_lengths.numel() > 0 and out.stride(1) == 1
+        and all(t.is_contiguous() for t in (block_indices, query_positions, sequence_lengths, token_to_req))
+    ):
+        rows = block_indices.shape[0]
+        _pack_qsa_prefill_rows[(triton.cdiv(rows, 8),)](
+            block_indices, query_positions, sequence_lengths, token_to_req, out,
+            rows, sequence_lengths.shape[0], out.stride(0), 8,
         )
         return out
     if native_qsa_enabled():

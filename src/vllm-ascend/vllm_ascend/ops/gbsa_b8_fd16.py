@@ -51,7 +51,9 @@ def b8_configuration(vllm_config, ascend_config) -> bool:
         and not getattr(ascend_config, "enable_flashcomm1", False)
         and not getattr(getattr(ascend_config, "sparse_kv_offload_config", None), "enabled", False)
         and compilation is not None
-        and compilation.cudagraph_mode == CUDAGraphMode.FULL_DECODE_ONLY
+        and compilation.cudagraph_mode in (
+            CUDAGraphMode.FULL_DECODE_ONLY, CUDAGraphMode.FULL_AND_PIECEWISE,
+        )
     )
 
 

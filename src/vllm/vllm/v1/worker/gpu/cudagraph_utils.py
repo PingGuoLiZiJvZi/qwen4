@@ -339,6 +339,7 @@ class CudaGraphManager:
                         num_reqs=min(num_tokens, self.max_num_reqs),
                         max_query_len=self.decode_query_len,
                         num_active_loras=num_active_loras,
+                        context_domain="generic_1m",
                     )
                 )
         elif capture_decode:
@@ -362,16 +363,17 @@ class CudaGraphManager:
                     uniform_token_count=q,
                     num_active_loras=num_active_loras,
                 )
-                # Capture an explicit generic-1M twin for every decode size.
-                # B1 additionally owns the bounded native short-context twin;
-                # the scheduler selects by context domain, so equal shapes
-                # cannot replay metadata from the wrong ABI.
-                decode_descs.append(replace(desc, context_domain="generic_1m"))
-                if n == 1 and q == 1:
-                    decode_descs.append(replace(desc, context_domain="short_32k"))
-                ubatch_desc = self._maybe_ubatch_twin(desc)
+                generic_desc = replace(desc, context_domain="generic_1m")
+                decode_descs.append(generic_desc)
+                ubatch_desc = self._maybe_ubatch_twin(generic_desc)
                 if ubatch_desc is not None:
                     decode_descs.append(ubatch_desc)
+                if n == 1 and q == 1:
+                    short_desc = replace(desc, context_domain="short_32k")
+                    decode_descs.append(short_desc)
+                    ubatch_desc = self._maybe_ubatch_twin(short_desc)
+                    if ubatch_desc is not None:
+                        decode_descs.append(ubatch_desc)
 
         for num_tokens, num_active_loras in product(
             prefill_sizes, self.lora_capture_cases
@@ -590,13 +592,30 @@ class CudaGraphManager:
         graph.
         """
         effective_loras = self._resolve_effective_loras(num_active_loras)
+        # Older/speculator callers do not know about the model-owned context
+        # domain keyword.  Decode descriptors now carry the generic long-
+        # context domain, so preserve those callers by treating an omitted
+        # domain as generic for decode-shaped requests.  Prefill remains
+        # unscoped (None), which keeps its token-keyed tables distinct.
+        dispatch_context_domain = context_domain
+        if dispatch_context_domain is None and self.cudagraph_mode.separate_routine() and (
+            uniform_token_count is not None
+            or (self.varlen_decode and max_query_len is not None)
+        ):
+            dispatch_context_domain = "generic_1m"
         if self._graphs_captured and num_tokens > 0:
             candidates = self._candidates.get(
-                (num_tokens, effective_loras, context_domain), []
+                (num_tokens, effective_loras, dispatch_context_domain), []
             )
             if uniform_token_count is not None:
                 decode_descs = self._decode_descs.get(
-                    (uniform_token_count, effective_loras, num_ubatches, context_domain), []
+                    (
+                        uniform_token_count,
+                        effective_loras,
+                        num_ubatches,
+                        dispatch_context_domain,
+                    ),
+                    [],
                 )
                 n = cdiv(num_tokens, uniform_token_count)
                 if n < len(decode_descs):
@@ -610,7 +629,7 @@ class CudaGraphManager:
                     effective_loras,
                     max_query_len,
                     num_ubatches,
-                    context_domain,
+                    dispatch_context_domain,
                 ):
                     return desc
         return BatchExecutionDescriptor(
@@ -619,7 +638,7 @@ class CudaGraphManager:
             num_reqs=num_reqs,
             num_active_loras=effective_loras,
             num_ubatches=num_ubatches,
-            context_domain=context_domain,
+            context_domain=dispatch_context_domain,
         )
 
     def run_fullgraph(self, desc: BatchExecutionDescriptor):
@@ -793,6 +812,16 @@ class ModelCudaGraphManager(CudaGraphManager):
                 assert self.ubatch_runner is not None
                 input_batch = InputBatch.make_dummy(num_reqs, num_tokens, input_buffers)
                 input_block_tables = block_tables.get_dummy_block_tables(num_reqs)
+                input_batch.decode_context_domain = desc.context_domain
+                if desc.context_domain in ("short_32k", "generic_1m"):
+                    set_dummy_context(
+                        input_batch,
+                        block_tables,
+                        32768 if desc.context_domain == "generic_1m" else 32767,
+                        1,
+                        model_state.max_model_len,
+                        input_block_tables=input_block_tables,
+                    )
                 set_dcp_capture_context(
                     input_batch,
                     model_state,
@@ -936,9 +965,9 @@ def prepare_inputs_to_capture(
     input_batch = InputBatch.make_dummy(
         num_reqs, num_tokens, input_buffers, max_query_len=max_query_len
     )
-    if context_domain in ("short_32k", "generic_1m") and num_reqs == num_tokens == 1:
-        # Keep the dummy request in the generic ABI while using the same
-        # block-table/null-block setup as other full graph captures.
+    if context_domain in ("short_32k", "generic_1m"):
+        # Generic descriptors are long-context captures for every request
+        # count. B1's short twin remains bounded at 32K.
         set_dummy_context(
             input_batch, block_tables,
             32768 if context_domain == "generic_1m" else 32767,

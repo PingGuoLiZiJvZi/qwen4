@@ -15,8 +15,10 @@ import numpy as np
 SHORT_CONTEXT_LIMIT = 32768
 
 
-def short_context_b1_enabled(config: Any, ascend_config: Any, full_decode_mode: Any) -> bool:
+def short_context_b1_enabled(config: Any, ascend_config: Any) -> bool:
     """Scope the restricted graph to the existing ordinary-decode native paths."""
+    from vllm.config.compilation import CUDAGraphMode
+
     parallel = config.parallel_config
     sizes = config.compilation_config.decode_cudagraph_capture_request_sizes or ()
     return (
@@ -29,7 +31,9 @@ def short_context_b1_enabled(config: Any, ascend_config: Any, full_decode_mode: 
         and parallel.pipeline_parallel_size == 1
         and parallel.data_parallel_size == 1
         and not ascend_config.sparse_kv_offload_config.enabled
-        and config.compilation_config.cudagraph_mode == full_decode_mode
+        and config.compilation_config.cudagraph_mode in (
+            CUDAGraphMode.FULL_DECODE_ONLY, CUDAGraphMode.FULL_AND_PIECEWISE,
+        )
         and 1 in sizes
         and config.model_config.max_model_len > SHORT_CONTEXT_LIMIT
         and getattr(ascend_config, "enable_single_token_indexer", False) is True

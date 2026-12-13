@@ -186,6 +186,10 @@ def npugraph_ex_compile(
     try:
         import npugraph_ex as nge
 
+        from .passes.qwen4_prefill_hc import fuse_prefill_hc, supports_prefill_hc
+
+        if supports_prefill_hc(vllm_config):
+            fuse_prefill_hc(graph)
         cache_path = os.path.join(cache_dir, key) if (cache_dir and key) else None
         torch.npu.set_compile_mode(jit_compile=False)
         config = nge.CompilerConfig()

@@ -67,6 +67,11 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
 
             initialize_single_token_ngram(device)
 
+        # Piecewise prefill leaves the ordinary FULL decode ABI unchanged.
+        mode = vllm_config.compilation_config.cudagraph_mode
+        full_decode = mode == CUDAGraphMode.FULL_DECODE_ONLY or (
+            mode == CUDAGraphMode.FULL_AND_PIECEWISE and vllm_config.speculative_config is None
+        )
         self._decode_metadata_graph = None
         if (
             getattr(get_ascend_config(), "enable_single_token_metadata_graph", False)
@@ -76,7 +81,7 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
             and vllm_config.parallel_config.prefill_context_parallel_size == 1
             and vllm_config.parallel_config.decode_context_parallel_size == 1
             and vllm_config.parallel_config.data_parallel_size == 1
-            and vllm_config.compilation_config.cudagraph_mode == CUDAGraphMode.FULL_DECODE_ONLY
+            and full_decode
         ):
             from .decode_metadata_graph import SingleTokenMetadataGraph
 
@@ -119,7 +124,7 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
             and not embedding_tp_enable()
             and vllm_config.parallel_config.prefill_context_parallel_size == 1
             and vllm_config.parallel_config.decode_context_parallel_size == 1
-            and vllm_config.compilation_config.cudagraph_mode == CUDAGraphMode.FULL_DECODE_ONLY
+            and full_decode
         ):
             from .embedding_graph import SingleTokenEmbeddingGraph
 
@@ -162,7 +167,7 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
         adapter = self.qsa_prepared_input_adapter
         self._short_context_b1_graph_enabled = (
             bool(adapter._layers) and self._short_context_b1_runtime_supported()
-            and short_context_b1_enabled(vllm_config, get_ascend_config(), CUDAGraphMode.FULL_DECODE_ONLY)
+            and short_context_b1_enabled(vllm_config, get_ascend_config())
         )
         request_sizes = tuple(vllm_config.compilation_config.decode_cudagraph_capture_request_sizes or ())
         if (
@@ -175,7 +180,7 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
             and vllm_config.parallel_config.pipeline_parallel_size == 1
             and vllm_config.parallel_config.data_parallel_size == 1
             and not get_ascend_config().sparse_kv_offload_config.enabled
-            and vllm_config.compilation_config.cudagraph_mode == CUDAGraphMode.FULL_DECODE_ONLY
+            and full_decode
             and request_sizes and all(int(size) > 0 for size in request_sizes)
             and any(int(size) > 1 for size in request_sizes)
             and adapter._layers
@@ -216,6 +221,43 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
         if bank is not None:
             output = self.encoder_runner.inputs_embeds if self.supports_mm_inputs else self.inputs_embeds
             bank.capture(input_buffers.input_ids, output, stream)
+
+    def warmup_prefill_graphs(self, runner) -> None:
+        """Populate the single-request attention segments before serving traffic."""
+        from vllm.forward_context import BatchDescriptor, set_forward_context
+        from vllm.v1.worker.gpu.attn_utils import build_slot_mappings_by_layer
+        from vllm_ascend.compilation.passes.qwen4_prefill_hc import supports_prefill_hc
+        from vllm_ascend.worker.v2.input_batch import AscendInputBatch
+
+        config = self.vllm_config
+        if (not supports_prefill_hc(config) or config.kv_transfer_config is not None
+                or runner.cudagraph_manager is None or runner.cudagraph_manager.use_breakable_cg):
+            return
+        sizes = config.compilation_config.prefill_cudagraph_capture_token_sizes or ()
+        mode = CUDAGraphMode.PIECEWISE
+        for n in sorted(set(sizes) & {128, 256, 512, 768, 1024, 1536, 2048}, reverse=True):
+            if n > self.max_model_len:
+                continue
+            batch = AscendInputBatch.make_dummy(1, n, runner.input_buffers)
+            batch.is_prefilling_np[:] = True
+            batch.prefill_len_np[:] = n
+            batch.has_prefill = True
+            batch.decode_graph_eligible = False
+            # Use the reserved null block and invalid write slots, as in the
+            # outer capture. No live request owns any state at this point.
+            tables = runner.block_tables.get_dummy_block_tables(1)
+            slots = runner.block_tables.get_dummy_slot_mappings(n)
+            inputs = dict(input_ids=batch.input_ids, positions=batch.positions, intermediate_tensors=None)
+            inputs.update(self.prepare_dummy_inputs(1, n))
+            metadata = self.prepare_attn(
+                batch, mode, tables, slots, runner.attn_groups, runner.kv_cache_config, for_capture=False,
+            )
+            with set_forward_context(
+                metadata, config, num_tokens=n, cudagraph_runtime_mode=mode,
+                slot_mapping=build_slot_mappings_by_layer(slots, runner.kv_cache_config),
+                batch_descriptor=BatchDescriptor(num_tokens=n, num_active_loras=0), is_padding=batch.is_padding,
+            ):
+                runner.cudagraph_manager.run_pw_graph(runner.model, inputs)
 
     def prepare_inputs_embeds(
         self, scheduled_encoder_inputs: dict[str, list[int]], input_batch: Any, req_states: Any
@@ -340,15 +382,33 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
         all other shapes use the generic domain.  This value is part of the
         graph descriptor so equal batch shapes cannot cross-replay metadata.
         """
-        if not getattr(self, "_short_context_b1_graph_enabled", False):
-            return None
-        if (num_reqs, num_tokens) != (1, 1):
-            return None
-        if short_context_dispatch_admitted(
-            batch_req_state, req_states, num_reqs=num_reqs,
-            num_tokens=num_tokens, uniform_token_count=uniform_token_count,
-            max_query_len=max_query_len, context_len=context_len,
-            dummy_run=dummy_run,
+        # Decode descriptors (including varlen token-keyed descriptors) have an
+        # explicit generic_1m domain.  Varlen decode deliberately has no
+        # uniform_token_count, so do not drop its domain and miss the graph
+        # table.  A prefill may also have a single query length, but it is not
+        # decode-graph eligible and must remain on the prefill dispatch path.
+        if uniform_token_count is None:
+            if (
+                batch_req_state is None
+                or getattr(batch_req_state, "has_prefill", True)
+                or not getattr(batch_req_state, "decode_graph_eligible", False)
+                or num_tokens <= 0
+            ):
+                return None
+            return "generic_1m"
+        if (
+            getattr(self, "_short_context_b1_graph_enabled", False)
+            and (num_reqs, num_tokens) == (1, 1)
+            and short_context_dispatch_admitted(
+                batch_req_state,
+                req_states,
+                num_reqs=num_reqs,
+                num_tokens=num_tokens,
+                uniform_token_count=uniform_token_count,
+                max_query_len=max_query_len,
+                context_len=context_len,
+                dummy_run=dummy_run,
+            )
         ):
             return "short_32k"
         return "generic_1m"
@@ -376,7 +436,7 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
         short_context_b1 = (
             getattr(self, "_short_context_b1_graph_enabled", False)
             and (cudagraph_mode == CUDAGraphMode.FULL or for_capture)
-            and getattr(input_batch, "decode_context_domain", None) in (None, "short_32k")
+            and getattr(input_batch, "decode_context_domain", None) == "short_32k"
             and (getattr(input_batch, "num_reqs_after_padding", None),
                  getattr(input_batch, "num_tokens_after_padding", None)) == (1, 1)
         )

@@ -543,6 +543,28 @@ def ple_conv_spec(
     )
 
 
+@triton.jit
+def _ple_single_prefill_body(
+    x, weights, residual, outer, state_indices, query_start_loc,
+    C: tl.constexpr, NULL_STATE_ID: tl.constexpr, BM: tl.constexpr, BC: tl.constexpr,
+):
+    # Rows 0..8 may read the old state. Leave the aligned prefix to the
+    # general kernel and vectorize four independent rows in the interior.
+    t = 12 + tl.program_id(0) * BM + tl.arange(0, BM)
+    c = tl.program_id(1) * BC + tl.arange(0, BC)
+    off = t[:, None] * C + c[None, :]
+    valid = (tl.load(state_indices) != NULL_STATE_ID) & (t < tl.load(query_start_loc + 1))
+    acc = tl.zeros((BM, BC), tl.float32)
+    for k in tl.static_range(4):
+        value = tl.load(x + off - (3 - k) * 3 * C).to(tl.float32)
+        weight = tl.load(weights + k * C + c).to(tl.float32)
+        acc += weight[None, :] * value
+    conv = acc.to(tl.bfloat16).to(tl.float32)
+    activated = tl.where(valid[:, None], conv * tl.sigmoid(conv), 0.0).to(tl.bfloat16)
+    inner = (tl.load(residual + off) + activated).to(tl.bfloat16)
+    tl.store(residual + off, tl.load(outer + off).to(tl.float32) + inner.to(tl.float32))
+
+
 def ple_conv_prefill(
     inputs: torch.Tensor,
     residual: torch.Tensor,
@@ -582,7 +604,13 @@ def ple_conv_prefill(
     # Constexpr flags eliminate accesses to optional None arguments. Without a
     # token map, state_indices is an unused but device-resident placeholder.
     weights_by_tap = conv_weights.transpose(0, 1).contiguous()
-    _ple_conv_kernel[(T, triton.cdiv(C, BLOCK_C))](
+    single = (
+        num_reqs == 1 and token_indices is None and T >= 128 and T % 4 == 0
+        and (C, K, dilation) == (8192, 4, 3) and outer_residual is not None
+        and inputs.dtype == residual.dtype == outer_residual.dtype == torch.bfloat16
+        and inputs.is_contiguous() and residual.is_contiguous() and outer_residual.is_contiguous()
+    )
+    _ple_conv_kernel[(12 if single else T, triton.cdiv(C, BLOCK_C))](
         inputs,
         conv_state,
         weights_by_tap,
@@ -608,6 +636,11 @@ def ple_conv_prefill(
         NULL_STATE_ID=NULL_BLOCK_ID,
         num_warps=PLE_NUM_WARPS,
     )
+    if single:
+        _ple_single_prefill_body[((T - 12) // 4, C // 1024)](
+            inputs, weights_by_tap, residual, outer_residual, state_indices, query_start_loc,
+            C=C, NULL_STATE_ID=NULL_BLOCK_ID, BM=4, BC=1024, num_warps=PLE_NUM_WARPS,
+        )
     _ple_conv_writeback_kernel[(num_reqs, triton.cdiv(C, BLOCK_C))](
         inputs,
         conv_state,

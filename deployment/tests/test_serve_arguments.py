@@ -25,6 +25,7 @@ class ServeArgumentsTest(unittest.TestCase):
         self.env = os.environ | {
             "PATH": str(binary_dir) + ":" + os.environ["PATH"],
             "MAX_NUM_SEQS": "64", "MTP_TOKENS": "0",
+            "MAX_NUM_BATCHED_TOKENS": "2048",
             "QWEN4_GRAPH_METRICS": "1", "QWEN4_ITERATION_TIMING": "1",
             "QWEN4_DEV": "1",
         }
@@ -42,6 +43,10 @@ class ServeArgumentsTest(unittest.TestCase):
         self.assertNotIn("--speculative-config", args)
         self.assertNotIn("--per-request-spec-decode-metrics", args)
         self.assertEqual(args[args.index("--max-num-seqs") + 1], "64")
+
+    def test_max_num_batched_tokens_is_forwarded(self):
+        args = self.argv(MAX_NUM_BATCHED_TOKENS="4096")
+        self.assertEqual(args[args.index("--max-num-batched-tokens") + 1], "4096")
 
     def test_opt_in_mtp_retains_greedy_draft_reduction(self):
         args = self.argv(MTP_TOKENS="2")

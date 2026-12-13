@@ -16,6 +16,21 @@ INVALID_KEY = 1 << 30
 GBSA_PAGE_SIZE = 128
 
 
+def causal_union_inputs(rows: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Single fresh prompt within the 512-group budget, with eight queries per union."""
+    if not 0 < rows <= 2048 or rows % UNION_SIZE:
+        raise ValueError("Causal union requires complete groups of eight queries within 2048 tokens")
+    # Every complete block is selected. Within the last eight keys of a
+    # union, key j is visible to query lanes j through 7.
+    start = torch.arange(0, rows, UNION_SIZE, dtype=torch.int32)[:, None]
+    count = (start + UNION_SIZE) // BLOCK_Y
+    block = torch.arange(rows // BLOCK_Y, dtype=torch.int32)[None, :]
+    idx = torch.where(block < count, block, -1)
+    key = torch.arange(rows, dtype=torch.int32)[None, :]
+    mask = (1 << UNION_SIZE) - (1 << (key - start).clamp(0, UNION_SIZE))
+    return idx[None].to(device), count.T.contiguous().to(device), mask[None].to(device)
+
+
 def build_qsa_union_inputs_from_compact(
     compact_indices: torch.Tensor,
     visible: torch.Tensor,
@@ -192,9 +207,11 @@ def qsa_union_gbsa_attention(
 
     if block_table.shape[1] * GBSA_PAGE_SIZE > (1 << 23):
         raise ValueError("Union index encoding exceeds exact FP32 sort range")
-    union_inputs = build_qsa_union_inputs_from_compact(
-        compact_indices, prepared.visible_lengths, prepared.group_row_map
-    )
+    union_inputs = getattr(prepared, "causal_inputs", None)
+    if union_inputs is None:
+        union_inputs = build_qsa_union_inputs_from_compact(
+            compact_indices, prepared.visible_lengths, prepared.group_row_map
+        )
     cu_q = prepared.cu_q
     selected_lengths = prepared.seq_lens
     selected_table = prepared.block_table

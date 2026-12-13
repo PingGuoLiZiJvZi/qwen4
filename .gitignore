@@ -12,3 +12,7 @@ deployment/research/dflash-trace-20261211/sources
 deployment/batch_decode/__pycache__/*
 deployment/batch_decode/results/*
 deployment/benchmarks/*
+deployment/context_graphs/cache/*
+deployment/context_graphs/results/*
+deployment/context_graphs/__pycache__/*
+deployment/context_graphs/plans/*

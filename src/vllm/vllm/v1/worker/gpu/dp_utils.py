@@ -68,6 +68,8 @@ def sync_cudagraph_and_dp_padding(
     Returns (synced_batch_desc, sync). `sync` is None when no rank has work.
     """
     assert dp_size > 1, "DP size must be greater than 1"
+    if context_domain is None:
+        context_domain = desired_batch_desc.context_domain
     # Domain is encoded separately from the numeric agreement tensor because
     # it is a model-owned string. All ranks must agree before graph dispatch.
     if dp_size > 1 and not should_skip_dp_coordination():
@@ -132,7 +134,10 @@ def sync_cudagraph_and_dp_padding(
 
     if torch.all(num_tokens_across_dp == 0).item():
         synced_desc = BatchExecutionDescriptor(
-            cg_mode=CUDAGraphMode.NONE, num_tokens=0, num_reqs=0
+            cg_mode=CUDAGraphMode.NONE,
+            num_tokens=0,
+            num_reqs=0,
+            context_domain=context_domain,
         )
         return synced_desc, None
 
@@ -176,6 +181,7 @@ def sync_cudagraph_and_dp_padding(
                     cg_mode=CUDAGraphMode.NONE,
                     num_tokens=ubatch_num_tokens,
                     num_reqs=num_reqs,
+                    context_domain=context_domain,
                     num_ubatches=num_ubatches,
                 )
             # Refresh the token count to include CUDA graph padding.
@@ -189,7 +195,7 @@ def sync_cudagraph_and_dp_padding(
                 eager=ubatch_desc.cg_mode == CUDAGraphMode.NONE,
                 num_reqs=int(num_reqs_across_dp.max()),
                 skip_drafts=skip_drafts,
-                    context_domain=context_domain,
+                context_domain=context_domain,
             )
 
     synced_cg_mode = CUDAGraphMode(int(cg_mode_across_dp.min()))
@@ -309,6 +315,12 @@ def dispatch_cg_and_sync_dp(
         dispatch to reuse. It is None when `dp_size` is 1 or no rank has work.
 
     """
+    # A reused target/draft dispatch must retain the domain that was agreed for
+    # the original batch.  Draft callers often omit the model-specific keyword;
+    # dropping it here would turn an otherwise valid generic graph into eager.
+    if dp_sync_state is not None and dp_sync_state.context_domain is not None:
+        context_domain = dp_sync_state.context_domain
+
     reuse_eager = dp_sync_state is not None and dp_sync_state.eager
 
     if need_eager or reuse_eager:
@@ -334,16 +346,7 @@ def dispatch_cg_and_sync_dp(
             ),
             context_domain=context_domain,
         )
-    if num_tokens <= 64:
-        import logging
-        logging.getLogger(__name__).info(
-            "QWEN4_CG_SELECT reqs=%s tokens=%s uniform=%s domain=%s need_eager=%s reuse_eager=%s mode=%s desc_tokens=%s",
-            num_reqs, num_tokens,
-            dp_sync_state.uniform_token_count if dp_sync_state else uniform_token_count,
-            context_domain, need_eager, reuse_eager, batch_desc.cg_mode.name,
-            batch_desc.num_tokens,
-        )
-
+    context_domain = batch_desc.context_domain
     if dp_size == 1:
         # all-reduce-overlap: the split is a local decision; a split step runs eager.
         if (

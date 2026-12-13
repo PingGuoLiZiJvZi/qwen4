@@ -563,6 +563,18 @@ def _hc_combine_final_row_segment(
 
 
 @triton.jit
+def _hc_combine_prefill_kernel(residual, block, injection, out):
+    row = tl.program_id(0)
+    channels = tl.arange(0, 4)
+    cols = tl.arange(0, 2048)
+    gain = tl.load(injection + row * 4 + channels).to(tl.float32)
+    delta = tl.load(block + row * 2048 + cols).to(tl.float32)
+    offsets = row * 8192 + channels[:, None] * 2048 + cols[None, :]
+    x = tl.load(residual + offsets).to(tl.float32)
+    tl.store(out + offsets, x + gain[:, None] * delta[None, :])
+
+
+@triton.jit
 def _hc_combine_final_rowpair_kernel(
     residual_ptr,
     block_output_ptr,
@@ -620,6 +632,14 @@ def _hc_combine_final_rowpair(
     if block_rows != rows or hc_count > 8 or group_dim > 4096:
         return _hc_combine_final(residual, block_output, injection, hc_count)
     output = residual.new_empty(residual.shape)
+    if (
+        rows >= 128 and (group_dim, hc_count) == (2048, 4)
+        and injection is not None and injection.shape == (rows, 4)
+        and residual.dtype == block_output.dtype == injection.dtype == torch.bfloat16
+        and residual.is_contiguous() and block_output.is_contiguous() and injection.is_contiguous()
+    ):
+        _hc_combine_prefill_kernel[(rows,)](residual, block_output, injection, output, enable_fp_fusion=False)
+        return output
     if rows:
         full = 1 << (group_dim.bit_length() - 1)
         remainder = group_dim - full
