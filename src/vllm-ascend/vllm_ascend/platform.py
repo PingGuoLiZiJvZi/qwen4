@@ -2284,18 +2284,28 @@ def _validate_flash_attn_npu_3(backend_key, selector) -> bool:
         return False
     from vllm.compilation import backends
 
-    local_glm_dflash = (
+    model_tag = getattr(backends, "model_tag", None)
+    target = getattr(spec, "target_model_config", None)
+    qwen4_k7 = (
+        model_tag == "dflash_head"
+        and getattr(target, "architecture", None)
+        in ("Qwen4ExpForCausalLM", "Qwen4ExpForConditionalGeneration", "Qwen4MoeForConditionalGeneration")
+        and spec.num_speculative_tokens == 7
+        and "DFlash2DraftModel" in (spec.draft_model_config.architectures or ())
+        and selector.head_size == 128
+    )
+    local_dflash = (
         spec.method == "dflash"
-        and _is_supported_flash_attn_draft(spec, getattr(backends, "model_tag", None))
+        and (qwen4_k7 or _is_supported_flash_attn_draft(spec, model_tag))
         and not getattr(selector, "use_pcp", False)
     )
     if config is None or config.model_config is None:
         return False
-    if not (local_glm_dflash or _uses_minimax_fa3(config) or _uses_step5_fa3(config) or _uses_qwen_fa3(config)):
+    if not (local_dflash or _uses_minimax_fa3(config) or _uses_step5_fa3(config) or _uses_qwen_fa3(config)):
         return False
     return _validate_fa3_common_constraints(config, selector) and _validate_fa3_global_constraints(
         config,
-        allow_local_draft=local_glm_dflash,
+        allow_local_draft=local_dflash,
     )
 
 

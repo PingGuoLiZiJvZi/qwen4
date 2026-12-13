@@ -98,12 +98,16 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
 
             self._ordinary_batch_metadata_graphs = OrdinaryBatchMetadataGraphs()
 
+        from .qsa import _is_dflash2_k7
+
         self._mtp_full_prepare_graph = None
+        self._dflash_full_prepare_graph = None
         speculative = vllm_config.speculative_config
+        self._dflash2_k7 = _is_dflash2_k7(speculative)
+        mtp_k2 = speculative is not None and speculative.method == "mtp" and vllm_config.num_speculative_tokens == 2
         if (
             getattr(get_ascend_config(), "enable_speculative_metadata_graph", False) is True
-            and speculative is not None and speculative.method == "mtp"
-            and vllm_config.num_speculative_tokens == 2
+            and (mtp_k2 or (self._dflash2_k7 and not speculative.enable_adaptive_verification))
             and vllm_config.lora_config is None
             and vllm_config.kv_transfer_config is None
             and vllm_config.parallel_config.prefill_context_parallel_size == 1
@@ -113,9 +117,12 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
             and not get_ascend_config().sparse_kv_offload_config.enabled
             and vllm_config.compilation_config.cudagraph_mode == CUDAGraphMode.FULL_DECODE_ONLY
         ):
-            from .mtp_metadata_graph import MTPK2MetadataGraph
+            from .mtp_metadata_graph import DFlashK7MetadataGraph, MTPK2MetadataGraph
 
-            self._mtp_full_prepare_graph = MTPK2MetadataGraph()
+            if mtp_k2:
+                self._mtp_full_prepare_graph = MTPK2MetadataGraph()
+            else:
+                self._dflash_full_prepare_graph = DFlashK7MetadataGraph()
 
         if (
             (get_ascend_config().enable_embedding_graph
@@ -139,9 +146,10 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
                         vllm_config, model.embed_input_ids, embedding,
                     )
                 spec = vllm_config.speculative_config
+                dflash_k7 = spec is not None and spec.method == "dflash" and vllm_config.num_speculative_tokens == 7
                 if (
                     get_ascend_config().enable_small_query_embedding_graph
-                    and spec is not None and spec.method == "mtp"
+                    and spec is not None and (spec.method == "mtp" or dflash_k7)
                     and vllm_config.parallel_config.data_parallel_size == 1
                     and vllm_config.parallel_config.pipeline_parallel_size == 1
                 ):
@@ -149,7 +157,7 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
                     # reached by the same CPU batch predicate on every TP rank.
                     self._small_query_embedding_graphs = {
                         rows: SingleTokenEmbeddingGraph(model.embed_input_ids, embedding)
-                        for rows in (2, 3, 4)
+                        for rows in ((8,) if dflash_k7 else (2, 3, 4))
                     }
         if self.uses_ngram_embedding:
             # MRV2 constructs model state inside the discardable weights pool.
@@ -295,7 +303,7 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
         return super().prepare_inputs_embeds(scheduled_encoder_inputs, input_batch, req_states)
 
     def _can_prepare_small_query_embedding(self, scheduled_encoder_inputs: Any, batch: Any) -> bool:
-        """Admit only a fixed, unpadded MTP target batch using CPU geometry.
+        """Admit only a fixed, unpadded verification batch using CPU geometry.
 
         Input IDs are staged afresh on device after accepted/rejected tokens
         have been combined. The drafter's embedding remains in its own model
@@ -432,6 +440,11 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
             short_context_decode_scope,
         )
 
+        if getattr(self, "_dflash2_k7", False):
+            from .cpu_length_sync import target_attn_groups_without_dflash
+
+            attn_groups = target_attn_groups_without_dflash(attn_groups, kv_cache_config)
+
         domain = None
         short_context_b1 = (
             getattr(self, "_short_context_b1_graph_enabled", False)
@@ -485,11 +498,11 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
                 adapter.prepare_attention_metadata(metadata, full_graph=full_graph, for_capture=for_capture)
             return metadata
 
-        mtp_cache = getattr(self, "_mtp_full_prepare_graph", None)
-        if mtp_cache is not None:
+        spec_cache = getattr(self, "_mtp_full_prepare_graph", None) or getattr(self, "_dflash_full_prepare_graph", None)
+        if spec_cache is not None:
             from .mtp_metadata_graph import inactive_kvpp_runtime
 
-            mtp_inputs = None
+            spec_inputs = None
             if (
                 full_graph and not for_capture and ubatch_idx == 0
                 and model_specific_attn_metadata is None
@@ -503,15 +516,15 @@ class AscendQwen4ExpModelState(Qwen4ExpModelState, AscendMambaHybridModelState):
                 and not getattr(self, "_xlite_graph_enabled", False)
                 and not torch.npu.is_current_stream_capturing()
             ):
-                mtp_inputs = mtp_cache.prepare(
+                spec_inputs = spec_cache.prepare(
                     self, input_batch, block_tables, slot_mappings, attn_groups, kv_cache_config
                 )
-            if mtp_inputs is not None:
-                metadata = mtp_cache.run_full(mtp_inputs, build)
+            if spec_inputs is not None:
+                metadata = spec_cache.run_full(spec_inputs, build)
                 self.attn_metadata = metadata
                 self._decoder_replay_common_metadata = {}
                 return metadata
-            mtp_cache.invalidate_for(attn_groups)
+            spec_cache.invalidate_for(attn_groups)
 
         ordinary = getattr(self, "_ordinary_batch_metadata_graphs", None)
         if ordinary is not None:

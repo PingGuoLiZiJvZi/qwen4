@@ -106,7 +106,49 @@ def test_indexer_rotary_passes_full_cache_and_strided_positions(monkeypatch, axe
     assert arguments["weight"] is norm.weight
 
 
+def test_dflash2_main_prepare_requires_one_k7_suffix(monkeypatch) -> None:
+    from vllm_ascend.ops import independent_batch_main_prepare  # noqa: F401
+
+    spec = SimpleNamespace(
+        method="dflash", num_speculative_tokens=7,
+        draft_model_config=SimpleNamespace(architectures=["DFlash2DraftModel"]),
+    )
+    assert qsa._is_dflash2_k7(spec)
+    spec.num_speculative_tokens = 3
+    assert not qsa._is_dflash2_k7(spec)
+    main = SimpleNamespace(num_actual_tokens=8, max_query_len=8, block_table=torch.zeros(1, 4))
+    side = SimpleNamespace(num_prefills=0, num_decodes=1, num_decode_tokens=8, decode_query_len=8)
+    assert qsa._is_dflash2_verify_step(main, side)
+    main.qsa_request_plan = object()
+    assert not qsa._is_dflash2_verify_step(main, side)
+    main.qsa_request_plan = None
+    main.block_table = torch.zeros(8, 4)
+    assert not qsa._is_dflash2_verify_step(main, side)
+
+    norm = SimpleNamespace(weight=torch.zeros(256, dtype=torch.bfloat16), variance_epsilon=1e-6)
+    layer = SimpleNamespace(
+        layer_name="model.layers.3.self_attn.attn", num_heads=8, num_kv_heads=1, head_dim=256,
+        q_size=2048, kv_size=256, attn_output_gate=True, q_norm=norm, k_norm=norm,
+        rotary_emb=SimpleNamespace(
+            mrope_section=[11, 11, 10], rotary_dim=64, mrope_interleaved=True,
+            is_neox_style=True, _match_cos_sin_cache_dtype=lambda t: t.new_zeros((16, 64)),
+        ),
+    )
+    qkv = torch.zeros(8, 4608, dtype=torch.bfloat16)
+    positions = torch.arange(16).repeat(3, 1)[:, ::2]
+    gate = qkv.new_empty(8, 8, 256)
+    prepare = Mock(return_value=(qkv[:, :2048], qkv[:, 4096:4352], qkv.new_ones(8, 2048)))
+    monkeypatch.setattr(torch.ops.vllm, "qwen4_independent_batch_main_prepare", prepare)
+    _, _, value, result_gate = qsa.AscendQwen4ExpQSAAttention._project_qkv_gate(
+        layer, qkv, positions, gate, dflash2_verify=True,
+    )
+    assert prepare.call_args.args[4] is positions
+    assert value.data_ptr() == qkv[:, 4352:].data_ptr()
+    assert result_gate.data_ptr() == gate.data_ptr() and torch.all(gate == 1)
+
+
 def test_main_falls_back_when_fused_projection_abi_is_not_satisfied(monkeypatch) -> None:
+    monkeypatch.setattr(qsa, "get_ascend_config", lambda: SimpleNamespace(enable_native_qsa_main=False))
     upstream_projection = Mock(return_value=("q", "k", "v", "gate"))
     monkeypatch.setattr(
         qsa.upstream_qsa.Qwen4ExpQSAAttention,
@@ -116,6 +158,7 @@ def test_main_falls_back_when_fused_projection_abi_is_not_satisfied(monkeypatch)
     layer = qsa.AscendQwen4ExpQSAAttention.__new__(qsa.AscendQwen4ExpQSAAttention)
     torch.nn.Module.__init__(layer)
     layer.layer_name = "model.layers.0.self_attn.attn"
+    layer.rotary_emb = SimpleNamespace()
     layer._main_fused_norm_rope_eligible = Mock(return_value=False)
     qkv = torch.empty((2, 8))
     positions = torch.arange(2)
@@ -196,6 +239,12 @@ def test_text_only_indexer_uses_fused_rope_without_mrope_sections(monkeypatch) -
 @pytest.mark.parametrize("pcp_mode", ["none", "restore", "row_map", "skip_topk"])
 def test_fused_prepare_upstream_abi_materializes_qkv_and_gate(monkeypatch, pcp_mode) -> None:
     pcp = pcp_mode != "none"
+    config = SimpleNamespace(
+        enable_native_qsa_selection=False,
+        enable_small_query_selection_tail=False,
+        enable_independent_qsa_selection_tail=False,
+    )
+    monkeypatch.setattr(qsa, "get_ascend_config", lambda: config)
     monkeypatch.setattr(qsa, "use_qsa_hotpath", lambda: pcp_mode in ("row_map", "skip_topk"))
     layer = qsa.AscendQwen4ExpQSAAttention.__new__(qsa.AscendQwen4ExpQSAAttention)
     torch.nn.Module.__init__(layer)

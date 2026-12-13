@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ "${QWEN4_DEV:-0}" == 1 ]]; then
-  export PYTHONPATH="/workspace/src/vllm:/workspace/src/vllm-ascend:${PYTHONPATH:-}"
+  export PYTHONPATH="/workspace/src/vllm:/workspace/src/vllm-ascend:/deployment:${PYTHONPATH:-}"
   python3 -c 'import vllm,vllm_ascend; print("Development source:",vllm.__file__,vllm_ascend.__file__,flush=True); assert vllm.__file__.startswith("/workspace/src/") and vllm_ascend.__file__.startswith("/workspace/src/")'
 fi
 export HCCL_BUFFSIZE=512
@@ -51,7 +51,7 @@ exec vllm serve /model "${additional_flags[@]}" "${compilation_flags[@]}" "${pro
   --max-model-len "${MAX_MODEL_LEN:-32768}" \
   --max-num-seqs "${MAX_NUM_SEQS:-64}" \
   --max-num-batched-tokens "${MAX_NUM_BATCHED_TOKENS:-2048}" \
-  --gpu-memory-utilization 0.90 \
+  --gpu-memory-utilization "${GPU_MEMORY_UTILIZATION:-0.90}" \
   --engram-config '{"cpu_offload":true,"dp_shared_memory":false}' \
   --reasoning-parser qwen4 --tool-call-parser qwen4 --enable-auto-tool-choice \
   "$@"

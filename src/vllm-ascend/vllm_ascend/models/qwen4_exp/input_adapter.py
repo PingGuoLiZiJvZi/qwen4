@@ -189,6 +189,8 @@ class Qwen4ExpPreparedInputAdapter:
             self._m3_joint_owner = JointM3MetadataOwner(self._m3_gbsa_templates, names)
         self._metadata_graphs: dict[tuple[object, ...], tuple[Any, tuple, tuple]] = {}
         self._small_query_metadata_graph = getattr(config, "enable_small_query_metadata_graph", False) is True
+        spec = getattr(vllm_config, "speculative_config", None)
+        self._dflash_k7 = getattr(spec, "method", None) == "dflash" and vllm_config.num_speculative_tokens == 7
         # Pin one input layout per query width and participating layer set.
         # Target and MTP share this adapter; replaced storage uses normal prep.
         self._small_query_metadata_graph_layouts: dict[tuple[object, ...], tuple[object, ...]] = {}
@@ -447,7 +449,7 @@ class Qwen4ExpPreparedInputAdapter:
         )
 
     def _decode_metadata_graph_signature(self, metadata: dict[str, Any]) -> tuple[object, ...] | None:
-        """Capture ordinary M1 or opted-in uniform q=2..4 single-request decode.
+        """Capture M1, uniform q=2..4 or single-request DFlash2 q=8 metadata.
 
         Values remain device-resident and may advance or roll back. Retain
         every input owner and include its exact view in the cache key.
@@ -469,7 +471,9 @@ class Qwen4ExpPreparedInputAdapter:
                                   getattr(layer.indexer, "_ascend_single_token_indexer", False), *shared))
                 continue
             rows = int(main.num_actual_tokens)
-            small_query = self._small_query_metadata_graph and 2 <= rows <= 4
+            small_query = self._small_query_metadata_graph and (
+                2 <= rows <= 4 or (rows == 8 and self._dflash_k7)
+            )
             if (
                 getattr(main, "qsa_request_plan", None) is not None
                 or raw.seq_lens.device.type != "npu"

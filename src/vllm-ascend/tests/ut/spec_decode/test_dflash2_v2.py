@@ -83,8 +83,8 @@ def test_mla_provider_requires_uniform_draft_groups(monkeypatch, a3_sinks, expec
     assert dflash_module.detect_draft_attn_architecture([groups]) == ("MLA", *expected)
 
 
-@pytest.mark.parametrize("causal", [False, True])
-def test_v2_loader_selects_flash_attn_and_restores_target_context(monkeypatch, causal):
+@pytest.mark.parametrize(("causal", "qwen4"), [(False, False), (True, False), (True, True)])
+def test_v2_loader_selects_flash_attn_and_restores_target_context(monkeypatch, causal, qwen4):
     from vllm.compilation import backends
     from vllm.config import AttentionConfig, CacheConfig, set_current_vllm_config
     from vllm.v1.attention import selector as selector_module
@@ -95,12 +95,19 @@ def test_v2_loader_selects_flash_attn_and_restores_target_context(monkeypatch, c
     from vllm_ascend.device.hardware_profile import AttentionBackendFamily
 
     target_config = SimpleNamespace(runner_type="generate", hf_text_config=SimpleNamespace(model_type="glm_moe_dsa"))
+    if qwen4:
+        target_config.architecture = "Qwen4MoeForConditionalGeneration"
+        target_config.hf_text_config.model_type = "qwen4_moe_text"
+        # Test dispatch without importing the wheel, which queries a live NPU.
+        monkeypatch.setattr(platform, "util", SimpleNamespace(find_spec=lambda name: name == "flash_attn_npu_3"))
+        monkeypatch.setattr("vllm.utils.import_utils.resolve_obj_by_qualname", lambda path: object)
     draft_config = SimpleNamespace(
         architectures=["DFlash2DraftModel"],
         hf_config=SimpleNamespace(num_hidden_layers=6, is_causal=causal),
     )
     spec = SimpleNamespace(
         method="dflash",
+        num_speculative_tokens=7,
         target_model_config=target_config,
         draft_model_config=draft_config,
         enforce_eager=True,
@@ -154,7 +161,8 @@ def test_v2_loader_selects_flash_attn_and_restores_target_context(monkeypatch, c
             use_mla=False, use_sparse=False, kv_cache_dtype="auto", use_non_causal=not causal
         )
         with set_current_vllm_config(vllm_config):
-            assert select(None, selector) == "vllm_ascend.attention.fa_v1.AscendFlashAttentionBackend"
+            module = "flash_attention_v3" if qwen4 else "fa_v1"
+            assert select(None, selector) == f"vllm_ascend.attention.{module}.AscendFlashAttentionBackend"
         return draft_model
 
     monkeypatch.setattr(loader, "get_model", get_model)

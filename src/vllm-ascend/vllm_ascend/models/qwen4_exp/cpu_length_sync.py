@@ -10,6 +10,34 @@ consumer; rejection-corrected positions and execution lengths stay on device.
 from typing import Any
 
 
+def target_attn_groups_without_dflash(attn_groups, kv_cache_config):
+    """Exclude private draft builders while retaining the shared KV group indices."""
+    from vllm.v1.core.single_type_kv_cache_manager import DFlashSlidingWindowManager
+
+    from vllm_ascend.attention.attention_v1 import AscendAttentionBackend
+    from vllm_ascend.models.qwen4_exp.qsa import AscendQSABackend
+
+    # The speculator also calls prepare_attn with its own draft-only groups.
+    if not any(g.backend is AscendQSABackend for groups in attn_groups for g in groups):
+        return attn_groups
+    target = attn_groups
+    for i, groups in enumerate(attn_groups):
+        if (
+            groups
+            and getattr(kv_cache_config.kv_cache_groups[i], "manager_cls", None) is DFlashSlidingWindowManager
+            and all(
+                g.backend is AscendAttentionBackend
+                or g.backend.full_cls_name()
+                == ("vllm_ascend.attention.flash_attention_v3", "AscendFlashAttentionBackend")
+                for g in groups
+            )
+        ):
+            if target is attn_groups:
+                target = list(attn_groups)
+            target[i] = []
+    return target
+
+
 def can_skip_qwen_cpu_length_sync(runner: Any) -> bool:
     """Return False for consumers that still require exact CPU lengths."""
     config = getattr(runner, "ascend_config", None)

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Private opt-in full metadata preparation for a fixed K2 target suffix.
+"""Private opt-in full metadata preparation for fixed speculative target suffixes.
 
 No templates or frozen accepted counts. The original parent and adapter run
 inside the graph; only the fresh request mapping is staged at each invocation.
@@ -53,22 +53,22 @@ def _target_builders(groups):
     return builders
 
 
-def _batch_contract(batch) -> bool:
+def _batch_contract(batch, query_width: int = 3) -> bool:
     return (
         not batch.is_dummy and not batch.has_prefill and batch.decode_graph_eligible
         and batch.num_reqs == batch.num_reqs_after_padding == 1
-        and batch.num_tokens == batch.num_tokens_after_padding == 3
-        and batch.num_draft_tokens == 2 and batch.pcp is None
+        and batch.num_tokens == batch.num_tokens_after_padding == query_width
+        and batch.num_draft_tokens == query_width - 1 and batch.pcp is None
         and batch.dcp_local_seq_lens is None
-        and batch.max_query_len in (None, 3)
-        and tuple(batch.query_start_loc_np[:2]) == (0, 3)
+        and batch.max_query_len in (None, query_width)
+        and tuple(batch.query_start_loc_np[:2]) == (0, query_width)
         and not bool(batch.is_prefilling_np[0])
-        and int(batch.num_scheduled_tokens[0]) == 3
+        and int(batch.num_scheduled_tokens[0]) == query_width
         and batch.num_draft_tokens_per_req is not None
-        and tuple(batch.num_draft_tokens_per_req[:1]) == (2,)
+        and tuple(batch.num_draft_tokens_per_req[:1]) == (query_width - 1,)
         # Only the non-padding classification is host-derived; the numerical
         # length, state slot and accepted offset stay on device in the graph.
-        and int(batch.seq_lens_np[0]) > 3
+        and int(batch.seq_lens_np[0]) > query_width
         and (batch.prefill_runs_as_decode_np is None or not bool(batch.prefill_runs_as_decode_np[0]))
     )
 
@@ -100,7 +100,7 @@ class _Eligible:
     template_mode: bool = False
 
 
-class MTPK2MetadataGraph(SingleTokenMetadataGraph):
+class _SpeculativeMetadataGraph(SingleTokenMetadataGraph):
     """Reuse the bounded ordinary graph owner without widening its admission.
 
     One target owner and its initial external source layout are pinned. Other
@@ -108,11 +108,14 @@ class MTPK2MetadataGraph(SingleTokenMetadataGraph):
     Draft builders are separate and cannot invalidate this target generation.
     """
 
+    query_width: int
+    graph_label: str
+
     def __init__(self):
         super().__init__()
         # Base machinery is reused, but its ordinary-M1 log label is wrong here.
         self.logged = True
-        self.mtp_logged = False
+        self.capture_logged = False
         self.target_owner = None
         self.builders = ()
         self.idx_mapping = None
@@ -149,7 +152,7 @@ class MTPK2MetadataGraph(SingleTokenMetadataGraph):
         return tuple(sources), tuple(owners)
 
     def prepare(self, state, batch, block_tables, slot_mappings, groups, kv_cache_config):
-        if not _batch_contract(batch):
+        if not _batch_contract(batch, self.query_width):
             return None
         owner = _group_owner(groups)
         if self.target_owner is None:
@@ -186,7 +189,8 @@ class MTPK2MetadataGraph(SingleTokenMetadataGraph):
                   batch.positions, accepted, *context_inputs)
         if not inputs or any(t.device.type != "npu" or t.device != accepted.device for t in (*inputs, mapping)):
             return None
-        if batch.seq_lens.shape != (1,) or batch.query_start_loc.shape != (2,) or batch.positions.shape[-1] != 3:
+        if (batch.seq_lens.shape != (1,) or batch.query_start_loc.shape != (2,)
+                or batch.positions.shape[-1] != self.query_width):
             return None
         # The mapping's storage is intentionally absent: it is a fresh tensor
         # each batch. Its dtype/device select one persistent staging buffer.
@@ -213,7 +217,7 @@ class MTPK2MetadataGraph(SingleTokenMetadataGraph):
         adapter = state.qsa_prepared_input_adapter
         # Only the target builder inventory above reaches this admission.
         # The original source-view pin remains independent of producer mode.
-        if adapter.m3_gbsa_templates_available:
+        if self.query_width == 3 and adapter.m3_gbsa_templates_available:
             mode = adapter.admit_m3_gbsa_templates(batch)
             cache_key = _template_cache_key(source_key, mode)
             return _Eligible(cache_key, (*inputs, self.idx_mapping), staged, mapping, adapter, mode)
@@ -235,7 +239,17 @@ class MTPK2MetadataGraph(SingleTokenMetadataGraph):
         auxiliary, owners = self._auxiliary_inputs()
         self.auxiliary = tuple(_view_key(t) for t in auxiliary)
         self.auxiliary_owners = (*auxiliary, *owners)
-        if not self.mtp_logged:
-            logger.info("Captured complete Qwen4 MTP K2 target M3 metadata preparation.")
-            self.mtp_logged = True
+        if not self.capture_logged:
+            logger.info("Captured complete Qwen4 %s metadata preparation.", self.graph_label)
+            self.capture_logged = True
         return metadata
+
+
+class MTPK2MetadataGraph(_SpeculativeMetadataGraph):
+    query_width = 3
+    graph_label = "MTP K2 target M3"
+
+
+class DFlashK7MetadataGraph(_SpeculativeMetadataGraph):
+    query_width = 8
+    graph_label = "DFlash2 K7 target M8"

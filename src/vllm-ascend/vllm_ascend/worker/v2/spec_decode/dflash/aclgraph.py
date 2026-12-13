@@ -5,6 +5,7 @@ import torch
 from vllm.config import VllmConfig
 from vllm.config.compilation import CUDAGraphMode
 from vllm.forward_context import get_forward_context, set_forward_context
+from vllm.logger import init_logger
 from vllm.v1.kv_cache_interface import KVCacheConfig
 from vllm.v1.worker.gpu.block_table import BlockTables
 from vllm.v1.worker.gpu.cudagraph_utils import (  # type: ignore[import-not-found]
@@ -31,6 +32,8 @@ from vllm_ascend.worker.v2.aclgraph_utils import (
     model_capture_wrapper,
 )
 from vllm_ascend.worker.v2.utils import communicator_switch
+
+logger = init_logger(__name__)
 
 
 class DFlashAclGraphManager(AscendGraphManagerMixin, DFlashCudaGraphManager):
@@ -100,7 +103,12 @@ class DFlashAclGraphManager(AscendGraphManagerMixin, DFlashCudaGraphManager):
     def run_fullgraph(self, desc: BatchExecutionDescriptor) -> torch.Tensor | tuple[torch.Tensor, list[torch.Tensor]]:
         """Override run_fullgraph to update full graph params in run_fullgraph."""
         num_tokens = desc.num_tokens
+        logger.info_once("DFlash draft ACL graph replay: %d requests, %d query tokens.", desc.num_reqs, num_tokens)
         attn_backend = list(self.speculator.attn_backends.values())[0]
+        if getattr(self.speculator, "device_tiled_fa3", False) is True:
+            # propose() already scheduled FA3 from rejection-corrected device
+            # lengths into the same storage used during graph capture.
+            return super().run_fullgraph(desc)
         if all(backend is AscendFlashAttentionBackend for backend in self.speculator.attn_backends.values()):
             # Length preparation and FlashAttn tiling run inside the graph,
             # reading the draft's persistent device buffers on every replay.

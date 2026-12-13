@@ -538,6 +538,13 @@ def test_qsa_ring_capacity_covers_one_speculative_step(
     assert layer_config.spec.block_size == expected
 
 
+def test_qsa_ring_capacity_aligns_k7_to_hybrid_page() -> None:
+    layer_config = _qsa_key_cache(block_size=640, compress_ratio=4).get_kv_cache_config(
+        SimpleNamespace(num_speculative_tokens=7)
+    )
+    assert layer_config.spec.block_size == 16
+
+
 def test_qsa_kv_cache_dtype_honors_skip_layers() -> None:
     """`--kv-cache-dtype-skip-layers` keeps the listed QSA layers unquantized.
 

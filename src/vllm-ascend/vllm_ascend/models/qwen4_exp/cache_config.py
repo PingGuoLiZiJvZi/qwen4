@@ -19,6 +19,7 @@ try:
 except ImportError:
     from vllm.v1.core.kv_cache_planning import may_override_num_blocks
 from vllm.v1.kv_cache_interface import (
+    AttentionSpec,
     HiddenStateCacheSpec,
     KVCacheConfig,
     KVCacheSpec,
@@ -31,6 +32,7 @@ from vllm_ascend.core.kv_cache_compat import (
     CircularBufferSpec,
     FullAttentionSpec,
     KVCacheGroupSpec,
+    SlidingWindowSpec,
     UniformTypeKVCacheSpecs,
     get_group_layer_layouts,
 )
@@ -107,7 +109,7 @@ class Qwen4KVCacheLayout:
         }[self.owner(layer_name).role]
 
 
-def _classify_spec(layer_name: str, spec: KVCacheSpec) -> str | None:
+def _classify_spec(layer_name: str, spec: KVCacheSpec, is_draft: bool = False) -> str | None:
     if isinstance(spec, HiddenStateCacheSpec):
         return HIDDEN
     if layer_name.endswith(".raw_key_cache") and isinstance(spec, CircularBufferSpec):
@@ -118,6 +120,9 @@ def _classify_spec(layer_name: str, spec: KVCacheSpec) -> str | None:
         and get_kv_cache_compression_ratio(spec) > 1
     ):
         return QSA_COMPRESSED
+    # DFlash2 uses private attention banks, with no QSA indexer or state alias.
+    if is_draft and isinstance(spec, SlidingWindowSpec):
+        return HIDDEN
     if layer_name.endswith(".attn") and isinstance(spec, FullAttentionSpec):
         return QSA_MAIN
     if isinstance(spec, MambaSpec):
@@ -172,7 +177,7 @@ def build_qwen4_kv_cache_layout(
     kv_cache_groups: list[KVCacheGroupSpec],
     num_blocks: int,
 ) -> Qwen4KVCacheLayout | None:
-    """Build shared QSA/GDN slots; PLE and hidden states have private storage."""
+    """Build shared QSA/GDN slots and private PLE, hidden state and draft KV banks."""
 
     if num_blocks <= 0:
         raise ValueError("Qwen4 hybrid layout requires a positive block count")
@@ -187,9 +192,20 @@ def build_qwen4_kv_cache_layout(
     owner_group_ids: dict[str, int] = {}
     unknown: list[tuple[str, KVCacheSpec]] = []
     for group_id, group in enumerate(kv_cache_groups):
+        # Native groups keep the draft allocation policy on the manager.
+        manager_config = None if isinstance(group, KVCacheGroupSpec) else getattr(group, "manager_config", None)
+        is_dflash_window = False
+        if manager_config is not None:
+            from vllm.v1.core.single_type_kv_cache_manager import DFlashSlidingWindowManager
+
+            is_dflash_window = manager_config.manager_cls is DFlashSlidingWindowManager
+        is_draft = is_dflash_window or getattr(group, "is_eagle_group", False)
         for layer_name, spec in get_group_layer_layouts(group).items():
             owner_group_ids[layer_name] = group_id
-            role = _classify_spec(layer_name, spec)
+            if is_dflash_window and type(spec) is AttentionSpec:
+                role: str | None = HIDDEN
+            else:
+                role = _classify_spec(layer_name, spec, is_draft)
             if role is None:
                 unknown.append((layer_name, spec))
             else:

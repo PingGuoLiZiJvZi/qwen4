@@ -1500,6 +1500,29 @@ class AscendPCPQSACompressedKeyCache(qsa_indexer.QSACompressedKeyCache):
         return AscendPCPQSAIndexerBackend
 
 
+def _is_dflash2_k7(spec: Any) -> bool:
+    return (
+        spec is not None
+        and spec.method == "dflash"
+        and spec.num_speculative_tokens == 7
+        and spec.draft_model_config is not None
+        and "DFlash2DraftModel" in (spec.draft_model_config.architectures or ())
+    )
+
+
+def _is_dflash2_verify_step(main: Any, side: Any) -> bool:
+    """Accept only a single eight-token verification suffix, using host metadata."""
+    return (
+        main.num_actual_tokens == main.max_query_len == 8
+        and main.block_table.shape[0] == 1
+        and getattr(main, "qsa_request_plan", None) is None
+        and side.num_prefills == 0
+        and side.num_decodes == 1
+        and side.num_decode_tokens == side.decode_query_len == 8
+        and getattr(side, "pcp_context", None) is None
+    )
+
+
 class AscendQwen4ExpQSAAttention(upstream_qsa.Qwen4ExpQSAAttention):
     """Qwen4Exp QSA owner bound to the Ascend implementation."""
 
@@ -1527,9 +1550,10 @@ class AscendQwen4ExpQSAAttention(upstream_qsa.Qwen4ExpQSAAttention):
             from vllm_ascend.ops.qsa_main_prepare import initialize_qsa_main_prepare
 
             initialize_qsa_main_prepare(torch.device("npu", torch.npu.current_device()))
-        self._independent_batch_main_prepare = (
+        dflash2_k7 = _is_dflash2_k7(vllm_config.speculative_config)
+        rowwise_main_prepare = (
             get_ascend_config().enable_small_query_native_qsa_main is True
-            and vllm_config.speculative_config is None
+            and (vllm_config.speculative_config is None or dflash2_k7)
             and all(
                 getattr(vllm_config.parallel_config, field, None) == 1
                 for field in (
@@ -1538,12 +1562,14 @@ class AscendQwen4ExpQSAAttention(upstream_qsa.Qwen4ExpQSAAttention):
                 )
             )
         )
-        if self._independent_batch_main_prepare:
+        if rowwise_main_prepare:
             from vllm_ascend.ops.independent_batch_main_prepare import initialize_independent_batch_main_prepare
 
-            self._independent_batch_main_prepare = initialize_independent_batch_main_prepare(
+            rowwise_main_prepare = initialize_independent_batch_main_prepare(
                 torch.device("npu", torch.npu.current_device())
             )
+        self._independent_batch_main_prepare = rowwise_main_prepare and not dflash2_k7
+        self._dflash2_main_prepare = rowwise_main_prepare and dflash2_k7
         if get_ascend_config().enable_native_gbsa:
             from vllm_ascend.ops.native_gbsa import initialize_native_gbsa
 
@@ -1676,13 +1702,15 @@ class AscendQwen4ExpQSAAttention(upstream_qsa.Qwen4ExpQSAAttention):
         qkv: torch.Tensor,
         positions: torch.Tensor,
         gate_out: torch.Tensor | None = None,
+        *,
+        dflash2_verify: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
         # Separate measured B4 M=1 path; do not broaden the A3/A5 hotpath gate.
         section = getattr(self.rotary_emb, "mrope_section", None)
-        # Independent requests keep their own row/position strides. This entry
-        # is distinct from the retained M1 path and is disabled for MTP/PCP.
+        # Norm, rotary and gate extraction operate on each row independently.
+        # DFlash2 reuses this arithmetic only, never B8 request or cache metadata.
         if (
-            getattr(self, "_independent_batch_main_prepare", False)
+            (getattr(self, "_independent_batch_main_prepare", False) or dflash2_verify)
             and not self.layer_name.startswith("mtp.")
             and self.attn_output_gate
             and self.num_heads == 8 and self.num_kv_heads == 1
@@ -1691,7 +1719,7 @@ class AscendQwen4ExpQSAAttention(upstream_qsa.Qwen4ExpQSAAttention):
             and self.q_norm.weight.shape == self.k_norm.weight.shape == (256,)
             and self.q_norm.weight.dtype == self.k_norm.weight.dtype == torch.bfloat16
             and self.q_norm.weight.is_contiguous() and self.k_norm.weight.is_contiguous()
-            and qkv.ndim == 2 and qkv.shape[0] in (2, 4, 8) and qkv.shape[1] == 4608
+            and qkv.ndim == 2 and qkv.shape[0] in ((8,) if dflash2_verify else (2, 4, 8)) and qkv.shape[1] == 4608
             and qkv.dtype == torch.bfloat16 and qkv.is_contiguous()
             and positions.shape == (3, qkv.shape[0]) and positions.dtype == torch.int64
             and 0 < positions.stride(0) < 2**32 and 0 < positions.stride(1) < 2**32
@@ -1923,7 +1951,10 @@ class AscendQwen4ExpQSAAttention(upstream_qsa.Qwen4ExpQSAAttention):
         elif qkv is not None:
             if gate is None:
                 raise RuntimeError("Fused QSA preparation requires an output gate")
-            q, k, v, projected_gate = self._project_qkv_gate(qkv, positions, gate_out=gate)
+            if getattr(self, "_dflash2_main_prepare", False) and _is_dflash2_verify_step(main_metadata, side_metadata):
+                q, k, v, projected_gate = self._project_qkv_gate(qkv, positions, gate_out=gate, dflash2_verify=True)
+            else:
+                q, k, v, projected_gate = self._project_qkv_gate(qkv, positions, gate_out=gate)
             query = q.view(-1, self.num_heads, self.head_dim)
             key = k.view(-1, self.num_kv_heads, self.head_dim)
             value = v.view(-1, self.num_kv_heads, self.head_dim)

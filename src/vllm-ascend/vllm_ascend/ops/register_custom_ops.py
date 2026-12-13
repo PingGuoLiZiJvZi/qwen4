@@ -359,7 +359,8 @@ direct_register_custom_op(
     op_func=_prefetch_join_impl,
     fake_impl=lambda: None,
     mutates_args=[],
-    dispatch_key="PrivateUse1",
+    # No tensor arguments, so eager prefill cannot select PrivateUse1.
+    dispatch_key="CompositeExplicitAutograd",
 )
 
 direct_register_custom_op(

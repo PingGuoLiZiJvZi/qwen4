@@ -157,6 +157,7 @@ def _prepare_dflash_inputs_with_block_stride(
 
 class AscendDFlashSpeculator(LmheadTPDraftSamplingMixin, DFlashSpeculator):
     use_a3_mla_sink: bool = False
+    device_tiled_fa3: bool = False
     _windowed_fia_layers: tuple[str, ...] = ()
     _windowed_flashmla_builders: tuple[FlashMLAMetadataBuilder, ...] = ()
 
@@ -265,6 +266,10 @@ class AscendDFlashSpeculator(LmheadTPDraftSamplingMixin, DFlashSpeculator):
                 causal=causal,
                 dcp_local_seq_lens=dcp_local_seq_lens,
             )
+        if self.device_tiled_fa3:
+            # The FA3 builder has refreshed the graph's device scheduling
+            # buffer. No host FIA query or KV length lists are consumed.
+            return attn_metadata
         if batch_desc.cg_mode == CUDAGraphMode.FULL and attn_metadata is not None and not self.use_a3_mla_sink:
             # FULL replay uses the captured padded Q, so FIA needs cumulative
             # query lengths through every padded request slot. This covers
@@ -410,6 +415,10 @@ class AscendDFlashSpeculator(LmheadTPDraftSamplingMixin, DFlashSpeculator):
                     windowed_fia_layers.append(layer_name)
 
         self.attn_backends = attn_backends
+        self.device_tiled_fa3 = bool(attn_backends) and all(
+            backend.full_cls_name() == ("vllm_ascend.attention.flash_attention_v3", "AscendFlashAttentionBackend")
+            for backend in attn_backends.values()
+        )
         self._windowed_fia_layers = tuple(windowed_fia_layers)
         # vLLM main skips draft metadata builders on context-KV-only prefill.
         inspect_mla_builders = vllm_version_is("0.34.0") or not self.context_kv_only

@@ -22,6 +22,7 @@ from typing_extensions import Self
 from vllm.config import VllmConfig
 from vllm.distributed import get_pcp_group, get_pp_group, get_tp_group
 from vllm.forward_context import get_forward_context
+from vllm.model_executor.models.interfaces import EagleModelMixin, SupportsEagle3
 from vllm.model_executor.models.qwen3_vl import Qwen3VLDummyInputsBuilder
 from vllm.models.qwen4_exp.amd import hyperconnection as upstream_hc
 from vllm.multimodal import MULTIMODAL_REGISTRY
@@ -123,8 +124,14 @@ def _build_ascend_ple(config, vllm_config: VllmConfig, **kwargs) -> Qwen4ExpPLEL
 upstream_model.Qwen4ExpPLELayer = _build_ascend_ple
 
 
-class AscendQwen4ExpModel(upstream_model.Qwen4ExpModel):
+class AscendQwen4ExpModel(upstream_model.Qwen4ExpModel, EagleModelMixin):
     """Qwen4Exp backbone with Ascend-safe graph shape annotations."""
+
+    def _set_aux_hidden_state_layers(self, layers: tuple[int, ...]) -> None:
+        # get_eagle3_aux_layers_from_config already maps DFlash layer i to i+1.
+        if any(i < 0 or i >= self.config.num_hidden_layers for i in layers):
+            raise ValueError(f"Qwen4Exp attention input layers out of range: {layers}")
+        super()._set_aux_hidden_state_layers(layers)
 
     def __init__(self, *, vllm_config: VllmConfig, prefix: str = "") -> None:
         parallel = vllm_config.parallel_config
@@ -224,7 +231,7 @@ class AscendQwen4ExpModel(upstream_model.Qwen4ExpModel):
         intermediate_tensors: IntermediateTensors | None = None,
         inputs_embeds: torch.Tensor | None = None,
         **kwargs: object,
-    ) -> torch.Tensor | IntermediateTensors:
+    ) -> torch.Tensor | IntermediateTensors | tuple[torch.Tensor, list[torch.Tensor]]:
         """Adapt the upstream PP boundary to Ascend's full-token transport."""
         pp_group = get_pp_group()
         if not pp_group.is_first_rank and self.use_hc_sequence_parallel and intermediate_tensors is not None:
@@ -257,7 +264,7 @@ class AscendQwen4ExpModel(upstream_model.Qwen4ExpModel):
 upstream_model.Qwen4ExpModel = AscendQwen4ExpModel
 
 
-class AscendQwen4ExpForCausalLM(ExternalPLEWeightsMixin, upstream_model.Qwen4ExpForCausalLM):
+class AscendQwen4ExpForCausalLM(ExternalPLEWeightsMixin, upstream_model.Qwen4ExpForCausalLM, SupportsEagle3):
     """Qwen3.8-Flash-Next text model using Ascend platform operators."""
 
     pp_intermediate_tensors_are_full_tokens = True

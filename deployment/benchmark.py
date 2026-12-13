@@ -153,7 +153,7 @@ def main():
                   f'decode={row["decode_tokens_per_s"]:.3f} tokens/s', flush=True)
             spec = (row.get('response_metrics') or {}).get('speculative_decoding')
             if spec:
-                print(f'MTP K={spec["num_spec_tokens"]}：'
+                print(f'投机解码 K={spec["num_spec_tokens"]}：'
                       f'平均接受长度={spec["mean_acceptance_length"]:.4f} tokens/轮，'
                       f'draft 接受率={spec["draft_acceptance_rate"]:.2%}', flush=True)
         rows = result['runs']

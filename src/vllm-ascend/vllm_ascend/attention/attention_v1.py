@@ -689,7 +689,7 @@ class AscendAttentionBackendImpl(AttentionImpl):
         # path, where the metadata describes the real batch.
         pre_tokens = self.sliding_window or SWA_INT_MAX
         is_diffusion = isinstance(getattr(attn_metadata, "diffusion_causal", None), torch.Tensor)
-        if self.sliding_window is not None and is_diffusion:
+        if self.sliding_window is not None and (is_diffusion or getattr(self, "window_includes_current", False)):
             pre_tokens = self.sliding_window - 1
         return (
             attn_metadata.attn_mask,

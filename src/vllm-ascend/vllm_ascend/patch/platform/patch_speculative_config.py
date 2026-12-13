@@ -5,6 +5,7 @@ from typing import Any, Literal, get_args
 import vllm.config.speculative as speculative_config
 from transformers import DeepseekV2Config, PretrainedConfig
 from vllm.config.speculative import SpeculativeConfig
+from vllm.model_executor.models.config import Qwen4ExpForConditionalGenerationConfig
 from vllm.transformers_utils.configs.speculators import SpeculatorsConfig
 
 from vllm_ascend.utils import is_deepseek_v41
@@ -228,3 +229,32 @@ SpeculativeConfig.__post_init__ = _dspark_post_init
 
 if "glm5_next_mtp" not in get_args(speculative_config.MTPModelTypes):
     speculative_config.MTPModelTypes = Literal[(*get_args(speculative_config.MTPModelTypes), "glm5_next_mtp")]
+
+
+def _install_qwen4_exp_speculative_patch() -> None:
+    upstream = Qwen4ExpForConditionalGenerationConfig.verify_and_update_config
+    marker = "_ascend_qwen4_dflash2"
+    if getattr(upstream, marker, False):
+        return
+
+    def verify_and_update_config(vllm_config) -> None:
+        try:
+            upstream(vllm_config)
+        except NotImplementedError as exc:
+            # The pinned vLLM verifier checks speculative methods last. Keep
+            # every earlier validation, including PLE/QSA overlap constraints.
+            spec = getattr(vllm_config, "speculative_config", None)
+            draft = getattr(spec, "draft_model_config", None)
+            if (
+                str(exc) != "Qwen4Exp speculative decoding supports only its native MTP "
+                "checkpoint and linear n-gram proposers"
+                or getattr(spec, "method", None) != "dflash"
+                or "DFlash2DraftModel" not in (getattr(draft, "architectures", None) or ())
+            ):
+                raise
+
+    setattr(verify_and_update_config, marker, True)
+    Qwen4ExpForConditionalGenerationConfig.verify_and_update_config = staticmethod(verify_and_update_config)
+
+
+_install_qwen4_exp_speculative_patch()

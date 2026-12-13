@@ -9,11 +9,13 @@ from vllm.model_executor.models import ModelRegistry
 from vllm.v1.core import kv_cache_planning as planning
 from vllm.v1.kv_cache_interface import HiddenStateCacheSpec, KVCacheSpec, MambaSpec, MLAAttentionSpec
 
+from vllm_ascend.attention.attention_v1 import AscendAttentionBackend
 from vllm_ascend.core.kv_cache_compat import (
     CircularBufferSpec,
     FullAttentionSpec,
     KVCacheGroupSpec,
     LegacyMambaSpec,
+    SlidingWindowSpec,
     UniformTypeKVCacheSpecs,
 )
 from vllm_ascend.core.kv_cache_config_builder import AscendKVCacheConfigBuilder
@@ -336,6 +338,8 @@ def _allocate_mrv2_kv_cache(
     block_sizes = kernel_block_sizes or [128] * len(config.kv_cache_groups)
     backend = SimpleNamespace(
         full_cls_name=lambda: "qwen-cache-test",
+        get_kv_cache_shape=AscendAttentionBackend.get_kv_cache_shape,
+        uses_contiguous_cache_components=True,
         get_supported_kernel_block_sizes=lambda _spec: block_sizes,
         get_supported_kernel_block_sizes_for_layers=lambda _spec, _names: block_sizes,
     )
@@ -832,6 +836,57 @@ def test_platform_builder_uses_qwen_pool_accounting(override) -> None:
     expected = get_qwen4_exp_kv_cache_config(config, groups, 3 * pool_bytes)
     assert result.num_blocks == expected_blocks
     assert result.kv_cache_tensors == expected.kv_cache_tensors
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_dflash2_window_uses_private_kv_banks(monkeypatch, native) -> None:
+    if native and vllm_version_is("0.34.0"):
+        pytest.skip("Native groups require main")
+    names = [f"draft_model.layers.{i}.self_attn.attn" for i in range(5)]
+    spec = SlidingWindowSpec(
+        block_size=256, num_kv_heads=1, head_size=128, dtype=torch.bfloat16, sliding_window=2048,
+        page_size_padded=256 * 1024,
+    )
+    if native:
+        from vllm.v1.core.single_type_kv_cache_manager import DFlashSlidingWindowManager, SlidingWindowManager
+        from vllm.v1.kv_cache_interface import AttentionSpec, KVCacheGroup
+
+        raw_spec = AttentionSpec(block_size=256, num_kv_heads=1, head_size=128, dtype=torch.bfloat16)
+        draft = KVCacheGroup.from_layers({
+            name: DFlashSlidingWindowManager.layer_config(
+                spec if i else raw_spec, sliding_window=2048, num_speculative_tokens=7
+            )
+            for i, name in enumerate(names)
+        })
+        target = KVCacheGroup.from_layers({names[0]: SlidingWindowManager.layer_config(raw_spec, sliding_window=2048)})
+        draft_bytes = raw_spec.page_size_bytes + (len(names) - 1) * spec.page_size_bytes
+    else:
+        draft = KVCacheGroupSpec(names, spec, is_eagle_group=True)
+        target = KVCacheGroupSpec(names, spec)
+        draft_bytes = len(names) * spec.page_size_bytes
+    groups = _groups()
+    with pytest.raises(ValueError, match="unsupported"):
+        build_qwen4_kv_cache_layout([*groups, target], num_blocks=3)
+    config = SimpleNamespace(
+        attention_config=SimpleNamespace(hisparse_config=None),
+        model_config=SimpleNamespace(hf_config=SimpleNamespace(model_type="qwen4_exp")),
+        cache_config=SimpleNamespace(num_gpu_blocks_override=None, prefix_cache_retention_interval=None),
+    )
+    builder = AscendKVCacheConfigBuilder()
+    base_bytes = get_qwen4_exp_pool_bytes_per_block(groups)
+    groups.append(draft)
+    assert builder._get_pool_bytes_per_block(config, groups) == base_bytes + draft_bytes
+    planned = builder.get_kv_cache_config_from_groups(config, groups, num_blocks=3)
+    raw, caches, layout = _allocate_mrv2_kv_cache(planned, monkeypatch, use_main=True)
+    assert layout.slot_count == 3
+    assert len({raw[name].data_ptr() for name in names + ["model.layers.0.linear_attn"]}) == 6
+    assert sum(raw[name].numel() for name in names) == 3 * draft_bytes
+    for name in names:
+        key, value = caches[name]
+        assert key.shape == value.shape == (6, 128, 1, 128)
+        assert key.is_contiguous() and value.is_contiguous()
+        assert key.data_ptr() == raw[name].data_ptr()
+        assert value.data_ptr() == key.data_ptr() + key.nbytes
 
 
 def test_layout_sizes_slots_for_pp_aggregated_state_owners() -> None:

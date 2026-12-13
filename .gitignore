@@ -16,3 +16,4 @@ deployment/context_graphs/cache/*
 deployment/context_graphs/results/*
 deployment/context_graphs/__pycache__/*
 deployment/context_graphs/plans/*
+dataset/*

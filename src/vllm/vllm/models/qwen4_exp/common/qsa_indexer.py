@@ -864,7 +864,12 @@ class QSARawKeyCache(_QSAIndexerCache):
         # overwrite a committed key the next step needs to close the group.
         span = self.compress_ratio + vllm_config.num_speculative_tokens
         capacity = round_up(span, self.compress_ratio)
-        assert self.cache_config.block_size % capacity == 0, (
+        # Use the smallest whole-group ring that also divides the page.
+        # For K=7 and a 640-token page the minimum is 12, the first fit 16.
+        page = self.cache_config.block_size
+        while capacity < page and page % capacity:
+            capacity += self.compress_ratio
+        assert page % capacity == 0, (
             f"QSA ring capacity {capacity} must divide the attention block "
             f"size {self.cache_config.block_size}"
         )

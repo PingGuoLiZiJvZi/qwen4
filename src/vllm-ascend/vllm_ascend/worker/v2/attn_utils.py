@@ -1117,7 +1117,7 @@ def _allocate_kv_cache(
 
     # Qwen4 QSA hybrids (Qwen3.8 Flash Next): use the model-owned planner and
     # build the layout from the cache groups themselves. Allocate
-    # slot_count shared slabs plus one dense bank per PLE/hidden owner.
+    # slot_count shared slabs plus one bank per PLE, hidden or DFlash2 owner.
     # Reshape must preserve the physical byte strides used by this planner.
     qwen4_cache_layout = build_qwen4_kv_cache_layout(
         kv_cache_config.kv_cache_groups,
@@ -1773,7 +1773,7 @@ def _reshape_kv_cache_v2(
     kv_caches: dict[str, Any] = {}
     # Qwen4 QSA hybrids (Qwen3.8 Flash Next) reconstruct every owner's
     # view from the same deterministic layout that _allocate_kv_cache used:
-    # Shared slabs hold QSA/GDN slots and indexer regions; PLE/hidden banks are private.
+    # Shared slabs hold QSA/GDN slots and indexer regions. PLE, hidden and draft banks are private.
     qwen4_cache_layout = build_qwen4_kv_cache_layout(
         kv_cache_config.kv_cache_groups,
         kv_cache_config.num_blocks,
@@ -2160,7 +2160,18 @@ def _reshape_kv_cache_v2(
                     vllm_config.model_config,
                 )
 
-            if packed_sfa_main_cache:
+            if (
+                qwen4_cache_layout is not None
+                and owner.role == HIDDEN
+                and getattr(group.backend, "uses_contiguous_cache_components", False)
+                and get_layerwise_reuse_layout(kv_cache_config) is None
+            ):
+                # Only private draft GQA reaches this path. The scatter and FIA
+                # kernels consume dense K/V planes, even with padded target pages.
+                kv_caches[layer_name] = tuple(
+                    create_contiguous_cache_component_views(raw_cache, (k_shape, v_shape), (k_dtype, v_dtype))
+                )
+            elif packed_sfa_main_cache:
                 raw_k_tensor = raw_cache
                 # Allocation and the layer's reader/writer share this spec.
                 k_dtype = kv_cache_spec.dtype

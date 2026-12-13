@@ -22,6 +22,7 @@ from vllm.model_executor.models.qwen3_dflash import (
     _resolve_layer_attention,
 )
 from vllm.model_executor.models.qwen3_dflash2 import DFlashGroupedConv as UpstreamDFlashGroupedConv
+from vllm.model_executor.models.qwen3_dflash2 import dflash2_grouped_conv
 from vllm.model_executor.models.utils import maybe_prefix
 from vllm.v1.worker.gpu.spec_decode.dflash.config import DFlashSpeculatorConfig
 from vllm.v1.worker.gpu.spec_decode.dflash2.config import DFlash2SpeculatorConfig
@@ -69,6 +70,12 @@ def _grouped_conv(
 
 class DFlashGroupedConv(UpstreamDFlashGroupedConv):
     def _convolve(self, hidden_states: torch.Tensor, delta: torch.Tensor, side: int) -> torch.Tensor:
+        # RadixArk K=7. The fused implementation keeps both taps in FP32
+        # until the final BF16 store and accepts the strided coefficient view.
+        if (self.block_size == 8 and self.group_size == 16 and self.taps == 2
+                and self.num_groups == 128 and hidden_states.device.type == "npu"
+                and hidden_states.dtype == torch.bfloat16 and hidden_states.stride(-1) == 1):
+            return dflash2_grouped_conv(hidden_states, delta, self.base_kernel[side], 8, 16)
         return _grouped_conv(
             hidden_states,
             delta,
@@ -131,6 +138,14 @@ class DFlash2Qwen3DecoderLayer(DFlashQwen3DecoderLayer):
             quant_config=quant_config,
             prefix=prefix,
         )
+        if self.self_attn.causal and self.self_attn.sliding_window is not None:
+            from vllm_ascend.attention.attention_v1 import AscendAttentionBackendImpl
+
+            impl = self.self_attn.attn.impl
+            if isinstance(impl, AscendAttentionBackendImpl):
+                # The model's W includes the query. Keep the KV manager's W
+                # intact and translate to the FIA band radius only at dispatch.
+                impl.window_includes_current = True
         self._init_convs(vllm_config, config, quant_config, prefix)
 
     def _init_convs(
@@ -455,6 +470,21 @@ class DFlash2Qwen3ForCausalLM(DFlashQwen3ForCausalLM):
         dflash_config = getattr(draft_hf_config, "dflash_config", None) or {}
         if dflash_config.get("attention_mode") == "mla":
             self.model_cls = DFlash2Qwen3MLAModel
+        elif (
+            getattr(getattr(speculative_config, "target_model_config", None), "architecture", None)
+            in ("Qwen4ExpForCausalLM", "Qwen4ExpForConditionalGeneration", "Qwen4MoeForConditionalGeneration")
+            and speculative_config.num_speculative_tokens == 7
+            and get_tensor_model_parallel_world_size() == 2
+        ):
+            # Initialize the TP communicator before the first draft layer
+            # registers its FA3 scheduler. Lazy HCCL initialization between
+            # FA3 and QSA breaks LightningIndexerV2Metadata on 910B.
+            from vllm.distributed import get_tp_group
+
+            device = torch.device("npu", torch.npu.current_device())
+            scratch = torch.zeros(1, dtype=torch.int32, device=device)
+            torch.distributed.all_reduce(scratch, group=get_tp_group().device_group)
+            torch.npu.synchronize(device)
         super().__init__(vllm_config=vllm_config, prefix=prefix)
 
         draft_config = self.config.dflash_config
