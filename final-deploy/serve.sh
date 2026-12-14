@@ -29,4 +29,4 @@ exec vllm serve /model --additional-config "$(cat /deployment/ascend.json)" --co
   --gpu-memory-utilization 0.90 --enable-chunked-prefill \
   --engram-config '{"cpu_offload":true,"dp_shared_memory":false}' \
   --reasoning-parser qwen4 --tool-call-parser qwen4 --enable-auto-tool-choice \
-  --cudagraph-metrics --enable-logging-iteration-details
+  --cudagraph-metrics
