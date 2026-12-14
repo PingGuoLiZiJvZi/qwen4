@@ -1,0 +1,85 @@
+{
+  "enable_cpu_binding": false,
+  "ascend_compilation_config": {
+    "enable_npugraph_ex": true,
+    "enable_static_kernel": true,
+    "enable_super_kernel": true,
+    "enable_prefix_copy_reinplace": true
+  },
+  "enable_peer_all_reduce": true,
+  "enable_weight_prefetch": false,
+  "enable_small_batch_gmm": true,
+  "enable_embedding_graph": true,
+  "enable_single_token_moe": true,
+  "enable_contiguous_k_moe": true,
+  "enable_cube_moe": true,
+  "bf16_dense_nz_shapes": [
+    [
+      2048,
+      2048
+    ],
+    [
+      256,
+      2048
+    ],
+    [
+      2048,
+      640
+    ],
+    [
+      2048,
+      6144
+    ],
+    [
+      2048,
+      124160
+    ]
+  ],
+  "enable_shared_expert_gate_fusion": true,
+  "enable_single_token_indexer": true,
+  "enable_single_token_metadata_graph": true,
+  "enable_native_qsa": true,
+  "enable_single_token_dense_gemv": false,
+  "enable_joint_single_token_moe": true,
+  "enable_single_token_rope_prepare": true,
+  "enable_native_gbsa": true,
+  "enable_native_qsa_main": true,
+  "enable_single_token_ngram_prepare": true,
+  "enable_native_qsa_selection": true,
+  "enable_single_token_moe_down_gemv": true,
+  "enable_native_single_token_gdn_full_chain": true,
+  "enable_small_query_native_gdn_full_chain": true,
+  "enable_small_query_gmm_expected_tokens": true,
+  "enable_single_token_moe_gate_gemv": true,
+  "enable_native_single_token_qsa_metadata": true,
+  "enable_worker_final_gc_freeze": true,
+  "enable_native_single_token_moe_tail_fusion": true,
+  "enable_hc_up_transposed_nz": true,
+  "enable_provider_owned_gbsa_schedule": true,
+  "enable_single_token_balanced_dense_gemv": true,
+  "enable_small_query_metadata_graph": true,
+  "enable_small_query_embedding_graph": true,
+  "enable_speculative_metadata_graph": true,
+  "enable_small_query_dense_gemm": true,
+  "enable_small_query_hc_nz": true,
+  "enable_greedy_speculative_resampling": true,
+  "enable_small_query_selection_tail": true,
+  "enable_small_query_sparse_expert_groups": true,
+  "enable_small_query_native_gbsa": true,
+  "enable_small_query_indexer_prepare": true,
+  "enable_small_query_shared_gate_tail": true,
+  "enable_bf16_expert_nz": true,
+  "enable_small_query_fused_embedding": true,
+  "enable_small_query_native_peer_sum": true,
+  "enable_dynamic_draft_vocab_shortlist": false,
+  "enable_single_token_gbsa_metadata_templates": true,
+  "enable_small_query_draft_gather": true,
+  "enable_small_query_gbsa_metadata_templates": true,
+  "enable_single_token_joint_gdn_input_projection": true,
+  "enable_b8_shared_gate_tail_32tasks": true,
+  "enable_small_query_native_indexer_norm": true,
+  "enable_small_query_native_qsa_main": true,
+  "enable_independent_qsa_selection_tail": true,
+  "enable_independent_moe_unpermute": true,
+  "enable_b8_gbsa_fd16": true
+}

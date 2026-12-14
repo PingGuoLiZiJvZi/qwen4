@@ -1,0 +1,11 @@
+[ms_service_metric.providers]
+vllm-ascend = vllm_ascend.observability.ms_metrics:get_metric_provider
+
+[vllm.general_plugins]
+ascend_kv_connector = vllm_ascend:register_connector
+ascend_model = vllm_ascend:register_model
+ascend_model_loader = vllm_ascend:register_model_loader
+ascend_service_profiling = vllm_ascend:register_service_profiling
+
+[vllm.platform_plugins]
+ascend = vllm_ascend:register

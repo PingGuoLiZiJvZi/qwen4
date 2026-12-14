@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.18)
+project(mega_transfer LANGUAGES C CXX)
+set(SOC_VERSION Ascend910B4-1 CACHE STRING "Target")
+set(ASCEND_CANN_PACKAGE_PATH /usr/local/Ascend/ascend-toolkit/latest CACHE PATH "CANN")
+include(${ASCEND_CANN_PACKAGE_PATH}/tools/tikcpp/ascendc_kernel_cmake/ascendc.cmake)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+ascendc_library(mega_transfer_kernel STATIC commit.cpp)
+execute_process(COMMAND python3 -c "import importlib.util as u, os; print(os.path.dirname(u.find_spec('torch').origin))"
+                OUTPUT_VARIABLE TORCH_ROOT OUTPUT_STRIP_TRAILING_WHITESPACE)
+set(NPU_ROOT "${TORCH_ROOT}/../torch_npu")
+add_library(mega_transfer SHARED host.cpp)
+target_compile_features(mega_transfer PRIVATE cxx_std_17)
+target_include_directories(mega_transfer PRIVATE ${ASCEND_CANN_PACKAGE_PATH}/include
+    ${TORCH_ROOT}/include ${TORCH_ROOT}/include/torch/csrc/api/include ${NPU_ROOT}/include)
+target_link_directories(mega_transfer PRIVATE ${ASCEND_CANN_PACKAGE_PATH}/lib64 ${TORCH_ROOT}/lib ${NPU_ROOT}/lib)
+target_link_libraries(mega_transfer PRIVATE mega_transfer_kernel ascendcl torch torch_cpu c10 torch_npu)

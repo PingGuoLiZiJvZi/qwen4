@@ -2,5 +2,4 @@
 TP = 2(NPU 10,11)
 vllm-ascend
 ngram offload 到内存
-MTP = 开启，K = 2（num_speculative_tokens = 2）
-目标测试：batch = 1，4096 input / 4096 output，decode >= 250 tokens/s
+batch = 1，2，4 时 dflash2 = 开启，K = 3（在 4k + 4k bench 上，接受率 100%）
